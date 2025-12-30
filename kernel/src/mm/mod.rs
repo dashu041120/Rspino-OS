@@ -14,8 +14,13 @@ pub use frame::{alloc_frame, dealloc_frame};
 pub use page_table::{RootPageTable, PTEFlags, MapError};
 pub use config::{phys_to_virt, virt_to_phys};
 
+use spin::Mutex;
+
 /// Global kernel SATP value
 pub static mut KERNEL_SATP: usize = 0;
+
+/// Global kernel page table to prevent dropping
+pub static KERNEL_PAGE_TABLE: Mutex<Option<RootPageTable>> = Mutex::new(None);
 
 /// Initialize memory management subsystem
 pub fn init() {
@@ -117,9 +122,15 @@ fn init_kernel_page_table() {
     // VirtIO MMIO (Legacy)
     map_mmio_region(&mut page_table, PhysAddr(config::VIRTIO_MMIO_BASE), config::VIRTIO_MMIO_SIZE * 8);
 
+    // Get SATP before moving
+    let satp = page_table.satp();
+
+    // Store in global to prevent Drop (and frame deallocation)
+    *KERNEL_PAGE_TABLE.lock() = Some(page_table);
+
     // Switch to new page table
     unsafe {
-        KERNEL_SATP = page_table.satp();
+        KERNEL_SATP = satp;
         riscv::register::satp::write(KERNEL_SATP);
         riscv::asm::sfence_vma_all();
     }

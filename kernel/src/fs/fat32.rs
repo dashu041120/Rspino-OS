@@ -240,3 +240,173 @@ pub fn file_exists(name: &str) -> bool {
         false
     }
 }
+
+// ============================================================================
+// VFS Implementation
+// ============================================================================
+
+use crate::fs::vfs::{File, FileStat, FileType, OpenFlags};
+use crate::syscall::SysError;
+
+/// File wrapper for FAT32
+pub struct FAT32File {
+    path: String,
+    offset: Mutex<u64>,
+    flags: OpenFlags,
+}
+
+impl FAT32File {
+    pub fn new(path: String, flags: OpenFlags) -> Self {
+        Self {
+            path,
+            offset: Mutex::new(0),
+            flags,
+        }
+    }
+}
+
+impl File for FAT32File {
+    fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
+        let mut fs_guard = FS.lock();
+        let fs = fs_guard.as_mut().ok_or(SysError::EIO)?;
+        let root = fs.root_dir();
+        
+        let mut file = match root.open_file(&self.path) {
+            Ok(f) => f,
+            Err(_) => return Err(SysError::ENOENT),
+        };
+        
+        let mut offset = self.offset.lock();
+        if file.seek(SeekFrom::Start(*offset)).is_err() {
+            return Err(SysError::EIO);
+        }
+        
+        match file.read(buf) {
+            Ok(len) => {
+                *offset += len as u64;
+                Ok(len)
+            }
+            Err(_) => Err(SysError::EIO),
+        }
+    }
+    
+    fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
+        let mut fs_guard = FS.lock();
+        let fs = fs_guard.as_mut().ok_or(SysError::EIO)?;
+        let root = fs.root_dir();
+        
+        let mut file = match root.open_file(&self.path) {
+            Ok(f) => f,
+            Err(_) => return Err(SysError::ENOENT),
+        };
+        
+        let mut offset = self.offset.lock();
+        if self.flags.contains(OpenFlags::O_APPEND) {
+            match file.seek(SeekFrom::End(0)) {
+                Ok(pos) => *offset = pos,
+                Err(_) => return Err(SysError::EIO),
+            }
+        } else {
+            if file.seek(SeekFrom::Start(*offset)).is_err() {
+                return Err(SysError::EIO);
+            }
+        }
+        
+        match file.write(buf) {
+            Ok(len) => {
+                *offset += len as u64;
+                Ok(len)
+            }
+            Err(_) => Err(SysError::EIO),
+        }
+    }
+    
+    fn stat(&self) -> Result<FileStat, SysError> {
+        let mut fs_guard = FS.lock();
+        let fs = fs_guard.as_mut().ok_or(SysError::EIO)?;
+        let root = fs.root_dir();
+        
+        let mut file = match root.open_file(&self.path) {
+            Ok(f) => f,
+            Err(_) => return Err(SysError::ENOENT),
+        };
+        
+        let size = match file.seek(SeekFrom::End(0)) {
+            Ok(pos) => pos,
+            Err(_) => return Err(SysError::EIO),
+        };
+        
+        Ok(FileStat::new(FileType::Regular, size as usize, 0))
+    }
+    
+    fn readable(&self) -> bool { self.flags.readable() }
+    fn writable(&self) -> bool { self.flags.writable() }
+}
+
+/// Open a file in FAT32
+pub fn open_file(path: &str, flags: OpenFlags) -> Result<Arc<dyn File>, SysError> {
+    // Acquire lock to check/create
+    {
+        let mut fs_guard = FS.lock();
+        let fs = fs_guard.as_mut().ok_or(SysError::ENODEV)?;
+        let root = fs.root_dir();
+        
+        // Remove leading /
+        let name = path.trim_start_matches('/');
+        
+        log::info!("fat32::open_file: name={}, flags={:?}", name, flags);
+        
+        if root.open_file(name).is_err() {
+            log::info!("fat32::open_file: open failed, checking O_CREAT");
+            if flags.contains(OpenFlags::O_CREAT) {
+                log::info!("fat32::open_file: creating file...");
+                if root.create_file(name).is_err() {
+                    log::error!("fat32::open_file: create failed!");
+                    return Err(SysError::EIO);
+                }
+                log::info!("fat32::open_file: create success");
+            } else {
+                log::info!("fat32::open_file: O_CREAT not set, returning ENOENT");
+                return Err(SysError::ENOENT);
+            }
+        } else {
+             log::info!("fat32::open_file: file exists");
+        }
+    }
+    
+    let name = String::from(path.trim_start_matches('/'));
+    Ok(Arc::new(FAT32File::new(name, flags)))
+}
+
+/// Create a directory
+pub fn create_dir(path: &str) -> Result<(), SysError> {
+    let mut fs_guard = FS.lock();
+    let fs = fs_guard.as_mut().ok_or(SysError::ENODEV)?;
+    let root = fs.root_dir();
+    
+    let name = path.trim_start_matches('/');
+    
+    let name = path.trim_start_matches('/');
+    
+    // Use map/map_err to drop Dir immediately
+    root.create_dir(name)
+        .map(|_| ())
+        .map_err(|_| SysError::EEXIST)
+}
+
+/// Remove a file or directory
+pub fn remove_file(path: &str) -> Result<(), SysError> {
+    let mut fs_guard = FS.lock();
+    let fs = fs_guard.as_mut().ok_or(SysError::ENODEV)?;
+    let root = fs.root_dir();
+    
+    let name = path.trim_start_matches('/');
+    
+    // fatfs uses remove for both? Or iterating entries?
+    // Based on error message, try 'remove'
+    if root.remove(name).is_ok() {
+        return Ok(());
+    }
+    
+    Err(SysError::ENOENT)
+}

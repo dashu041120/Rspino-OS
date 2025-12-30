@@ -72,58 +72,55 @@ pub fn set_current(proc: Option<Arc<Process>>) {
 
 /// Yield the current process and switch to next
 pub fn schedule() {
-    let mut scheduler = SCHEDULER.lock();
-    
-    // Save current process back to ready queue
-    if let Some(current) = CURRENT.lock().take() {
-        scheduler.yield_current(current);
+    {
+        let mut scheduler = SCHEDULER.lock();
+        // Save current process back to ready queue
+        if let Some(current) = CURRENT.lock().take() {
+            scheduler.yield_current(current);
+        }
     }
     
-    // Pick next process
-    if let Some(next) = scheduler.pick_next() {
-        let ctx_ptr = {
-             let ctx = next.context.lock();
-             &*ctx as *const _ as usize
-        };
+    loop {
+        let next = SCHEDULER.lock().pick_next();
         
-        // Get process page table SATP
-        let proc_satp = {
-            let memory = next.memory.lock();
-            if let Some(ref pt) = memory.page_table {
-                pt.satp()
-            } else {
-                panic!("Process has no page table!");
+        if let Some(next) = next {
+            let ctx_ptr = {
+                 let ctx = next.context.lock();
+                 &*ctx as *const _ as usize
+            };
+            
+            // Get process page table SATP
+            let proc_satp = {
+                let memory = next.memory.lock();
+                if let Some(ref pt) = memory.page_table {
+                    pt.satp()
+                } else {
+                    log::error!("Process {} has no page table! Skipping.", next.pid().0);
+                    continue;
+                }
+            };
+            
+            next.set_state(ProcessState::Running);
+            *CURRENT.lock() = Some(next);
+            
+            // Switch to process page table
+            unsafe {
+                riscv::register::satp::write(proc_satp);
+                riscv::asm::sfence_vma_all();
+                // Set sscratch to TrapContext so __alltraps can save state
+                riscv::register::sscratch::write(ctx_ptr);
+                crate::hal::trap::__restore(ctx_ptr);
             }
-        };
-        
-        next.set_state(ProcessState::Running);
-        *CURRENT.lock() = Some(next);
-        drop(scheduler);
-        
-        // Switch to process page table
-        unsafe {
-            riscv::register::satp::write(proc_satp);
-            riscv::asm::sfence_vma_all();
-            // Set sscratch to TrapContext so __alltraps can save state
-            riscv::register::sscratch::write(ctx_ptr);
+        } else {
+            break;
         }
-        
-        // Switch context
-        unsafe {
-            crate::hal::trap::__restore(ctx_ptr);
-        }
-    } else {
-        drop(scheduler);
-        // Idle loop
-        // Just enable interrupts and wait
-        unsafe { riscv::asm::wfi(); }
-        // If interrupt happens (timer), getting here requires trap_entry to return?
-        // But trap_entry calls schedule()!
-        // So this is effectively a recursion or loop?
-        // We should call schedule() again!
-        schedule();
     }
+    
+    // Idle loop
+    unsafe { riscv::asm::wfi(); }
+    schedule();
 }
+
 
 /// Run all tasks (entry point for scheduler)
 pub fn run_tasks() -> ! {
@@ -145,6 +142,13 @@ pub fn exit_current(exit_code: i32) -> ! {
     // Set exit code and state
     current.set_exit_code(exit_code);
     current.set_state(ProcessState::Zombie);
+
+    // Release memory (page table and frames) to prevent leaks while Zombie
+    // We only keep the skeleton (PID, ExitCode, hierarchy)
+    {
+        let mut memory = current.memory.lock();
+        memory.page_table = None;
+    }
     
     // Reparent children to init (PID 1)
     // TODO: Implement after init process is created

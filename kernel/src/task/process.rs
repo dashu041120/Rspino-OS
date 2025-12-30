@@ -11,6 +11,7 @@ use spin::{Mutex, RwLock};
 
 use crate::mm::{RootPageTable, PhysAddr, VirtAddr};
 use crate::hal::trap::TrapContext;
+use crate::fs::FdTable;
 
 /// Process ID type
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -84,8 +85,8 @@ pub struct Process {
     pub context: Mutex<TrapContext>,
     /// Memory management (page table, etc.)
     pub memory: Mutex<ProcessMemory>,
-    // TODO: File descriptor table
-    // pub fd_table: Mutex<FdTable>,
+    /// File descriptor table
+    pub fd_table: Mutex<FdTable>,
 }
 
 /// Process memory management
@@ -125,6 +126,10 @@ impl Process {
             kstack: KernelStack::new(),
             context: Mutex::new(TrapContext::default()),
             memory: Mutex::new(ProcessMemory::new()),
+            fd_table: Mutex::new({
+                 let (stdin, stdout, stderr) = crate::fs::stdio::create_stdio();
+                 FdTable::with_stdio(stdin, stdout, stderr)
+            }),
         })
     }
     
@@ -371,6 +376,58 @@ impl Process {
         // unsafe { context.kernel_satp = crate::mm::KERNEL_SATP; }
         
         true
+    }
+    /// Fork the current process
+    /// 
+    /// Takes `parent_ctx` explicitly to avoid aliasing with the trap handler's mutable reference
+    pub fn fork(self: &Arc<Self>, parent_ctx: &TrapContext) -> Option<Arc<Self>> {
+        let pid = crate::task::alloc_pid();
+        let new_proc = Process::new(pid);
+        
+        // 1. Clone address space
+        {
+            let parent_memory = self.memory.lock();
+            let mut child_memory = new_proc.memory.lock();
+            
+            // Clone Page Table
+            if let Some(ref pt) = parent_memory.page_table {
+                child_memory.page_table = pt.clone_from();
+            } else {
+                 return None;
+            }
+            
+            // Allow child to return to user space properly
+            child_memory.brk = parent_memory.brk;
+            child_memory.brk_start = parent_memory.brk_start;
+            child_memory.user_stack_top = parent_memory.user_stack_top;
+        }
+        
+        // 2. Clone TrapContext
+        {
+            // Lock child context
+            let mut child_ctx = new_proc.context.lock();
+            // Copy from provided parent context
+            *child_ctx = parent_ctx.clone();
+            
+            // Child return value must be 0
+            child_ctx.set_return_value(0);
+            
+            // Set kernel_sp for child (it has its own kstack)
+            child_ctx.kernel_sp = new_proc.kstack.top();
+        }
+        
+        // 3. Set parent/child relationship
+        new_proc.set_parent(Arc::downgrade(self));
+        self.add_child(new_proc.clone());
+
+        // 4. Clone FdTable
+        {
+            let parent_fds = self.fd_table.lock();
+            let mut child_fds = new_proc.fd_table.lock();
+            *child_fds = parent_fds.clone_for_fork();
+        }
+        
+        Some(new_proc)
     }
 }
 

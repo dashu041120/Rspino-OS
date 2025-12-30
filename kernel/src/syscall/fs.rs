@@ -11,18 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
 
-// Shared file descriptor table (global for now, TODO: per-process)
-lazy_static::lazy_static! {
-    static ref GLOBAL_FD_TABLE: Mutex<FdTable> = {
-        let (stdin, stdout, stderr) = crate::fs::stdio::create_stdio();
-        Mutex::new(FdTable::with_stdio(stdin, stdout, stderr))
-    };
-}
-
-/// Get fd table (TODO: per-process)
-fn fd_table() -> spin::MutexGuard<'static, FdTable> {
-    GLOBAL_FD_TABLE.lock()
-}
+// Shared file descriptor table removed. Use current().fd_table.
 
 /// sys_getcwd - get current working directory
 pub fn sys_getcwd(buf: usize, size: usize) -> isize {
@@ -73,18 +62,30 @@ pub fn sys_openat(dirfd: i32, pathname: usize, flags: u32, _mode: u32) -> isize 
     }
     
     let path = unsafe { read_cstring(pathname) };
-    let flags = OpenFlags::from_bits_truncate(flags);
+    let flags_val = OpenFlags::from_bits_truncate(flags);
     
-    log::debug!("sys_openat: dirfd={}, path={}, flags={:?}", dirfd, path, flags);
+    log::debug!("sys_openat: dirfd={}, path={}, raw_flags={:#x}, flags={:?}", dirfd, path, flags, flags_val);
     
-    // TODO: Implement actual file opening with VFS
-    // For now, return error
-    -(SysError::ENOENT.code() as isize)
+    match crate::fs::fat32::open_file(&path, flags_val) {
+        Ok(file) => {
+             let proc = current().unwrap();
+             let mut table = proc.fd_table.lock();
+             match table.alloc(FileDescriptor::new(file)) {
+                 Some(fd) => fd as isize,
+                 None => -(SysError::EMFILE.code() as isize)
+             }
+        },
+        Err(e) => {
+            log::error!("sys_openat failed: {:?}", e);
+            -(e.code() as isize)
+        }
+    }
 }
 
 /// sys_close - close a file descriptor
 pub fn sys_close(fd: usize) -> isize {
-    let mut table = fd_table();
+    let proc = current().unwrap();
+    let mut table = proc.fd_table.lock();
     if table.close(fd) {
         0
     } else {
@@ -98,7 +99,8 @@ pub fn sys_read(fd: usize, buf: usize, count: usize) -> isize {
         return -(SysError::EFAULT.code() as isize);
     }
     
-    let table = fd_table();
+    let proc = current().unwrap();
+    let table = proc.fd_table.lock();
     let file_desc = match table.get(fd) {
         Some(fd) => fd,
         None => return -(SysError::EBADF.code() as isize),
@@ -122,7 +124,8 @@ pub fn sys_write(fd: usize, buf: usize, count: usize) -> isize {
         return -(SysError::EFAULT.code() as isize);
     }
     
-    let table = fd_table();
+    let proc = current().unwrap();
+    let table = proc.fd_table.lock();
     let file_desc = match table.get(fd) {
         Some(fd) => fd,
         None => return -(SysError::EBADF.code() as isize),
@@ -146,7 +149,8 @@ pub fn sys_fstat(fd: usize, statbuf: usize) -> isize {
         return -(SysError::EFAULT.code() as isize);
     }
     
-    let table = fd_table();
+    let proc = current().unwrap();
+    let table = proc.fd_table.lock();
     let file_desc = match table.get(fd) {
         Some(fd) => fd,
         None => return -(SysError::EBADF.code() as isize),
@@ -165,7 +169,8 @@ pub fn sys_fstat(fd: usize, statbuf: usize) -> isize {
 
 /// sys_dup - duplicate file descriptor
 pub fn sys_dup(oldfd: usize) -> isize {
-    let mut table = fd_table();
+    let proc = current().unwrap();
+    let mut table = proc.fd_table.lock();
     match table.dup(oldfd) {
         Some(newfd) => newfd as isize,
         None => -(SysError::EBADF.code() as isize),
@@ -178,7 +183,8 @@ pub fn sys_dup3(oldfd: usize, newfd: usize, _flags: u32) -> isize {
         return -(SysError::EINVAL.code() as isize);
     }
     
-    let mut table = fd_table();
+    let proc = current().unwrap();
+    let mut table = proc.fd_table.lock();
     match table.dup2(oldfd, newfd) {
         Some(fd) => fd as isize,
         None => -(SysError::EBADF.code() as isize),
@@ -194,7 +200,8 @@ pub fn sys_pipe2(pipefd: usize, _flags: u32) -> isize {
     // Create pipe
     let (read_end, write_end) = create_pipe();
     
-    let mut table = fd_table();
+    let proc = current().unwrap();
+    let mut table = proc.fd_table.lock();
     let read_fd = match table.alloc(FileDescriptor::new(read_end)) {
         Some(fd) => fd,
         None => return -(SysError::EMFILE.code() as isize),
@@ -224,7 +231,8 @@ pub fn sys_getdents64(fd: usize, dirp: usize, count: usize) -> isize {
         return -(SysError::EFAULT.code() as isize);
     }
     
-    let table = fd_table();
+    let proc = current().unwrap();
+    let table = proc.fd_table.lock();
     let file_desc = match table.get(fd) {
         Some(fd) => fd,
         None => return -(SysError::EBADF.code() as isize),
@@ -244,8 +252,10 @@ pub fn sys_mkdirat(_dirfd: i32, pathname: usize, _mode: u32) -> isize {
     let path = unsafe { read_cstring(pathname) };
     log::debug!("sys_mkdirat: {}", path);
     
-    // TODO: Implement directory creation
-    0
+    match crate::fs::fat32::create_dir(&path) {
+        Ok(_) => 0,
+        Err(e) => -(e.code() as isize),
+    }
 }
 
 /// sys_unlinkat - delete file or directory
@@ -257,8 +267,10 @@ pub fn sys_unlinkat(_dirfd: i32, pathname: usize, _flags: u32) -> isize {
     let path = unsafe { read_cstring(pathname) };
     log::debug!("sys_unlinkat: {}", path);
     
-    // TODO: Implement file deletion
-    0
+    match crate::fs::fat32::remove_file(&path) {
+        Ok(_) => 0,
+        Err(e) => -(e.code() as isize),
+    }
 }
 
 /// sys_linkat - create hard link

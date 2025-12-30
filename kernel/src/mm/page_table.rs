@@ -5,7 +5,7 @@
 //! Physical address: 56 bits
 
 use super::address::{PhysAddr, VirtAddr, PAGE_SIZE, PAGE_SIZE_BITS};
-use super::frame::alloc_frame;
+use super::frame::{alloc_frame, dealloc_frame};
 use bitflags::bitflags;
 use core::fmt;
 
@@ -259,6 +259,105 @@ impl RootPageTable {
         }
         
         None
+    }
+    /// Clone the page table for fork
+    /// Deep copies user pages (U bit set), shares kernel pages (U bit clear)
+    pub fn clone_from(&self) -> Option<Self> {
+        let mut new_table = Self::new()?;
+        
+        // Iterate over all valid entries in the source table
+        // We do a manual walk since we need to clone the structure
+        unsafe {
+            self.clone_recursive(2, self.root, new_table.root)?;
+        }
+        
+        Some(new_table)
+    }
+
+    /// Recursive clone helper
+    /// level: current level (3=Root, 2=GiB, 1=MiB, 0=4KB) -> Wait, Sv39 has 3 levels: 2, 1, 0. Root is at level 2.
+    /// code uses loop 2..0 in map.
+    unsafe fn clone_recursive(&self, level: usize, src_pa: PhysAddr, dst_pa: PhysAddr) -> Option<()> {
+        let src_table = &*((src_pa.0) as *const PageTable);
+        let dst_table = &mut *((dst_pa.0) as *mut PageTable);
+        
+        for (i, src_pte) in src_table.entries.iter().enumerate() {
+            if !src_pte.is_valid() {
+                continue;
+            }
+            
+            let dst_pte = &mut dst_table.entries[i];
+            
+            if src_pte.is_leaf() {
+                // Leaf node
+                let flags = src_pte.flags();
+                let src_frame = src_pte.pa();
+                
+                if flags.contains(PTEFlags::U) {
+                    // User page: Deep copy
+                    let dst_frame = alloc_frame()?;
+                    
+                    // Copy data
+                    core::ptr::copy_nonoverlapping(
+                        src_frame.0 as *const u8,
+                        dst_frame.0 as *mut u8,
+                        PAGE_SIZE
+                    );
+                    
+                    *dst_pte = PageTableEntry::from_pa(dst_frame, flags);
+                } else {
+                    // Kernel page: Share mapping (identity or shared kernel space)
+                    *dst_pte = *src_pte;
+                }
+            } else {
+                // Intermediate node
+                // Allocate new table for child
+                let new_table_frame = alloc_frame()?;
+                // Zero it
+                core::ptr::write_bytes(new_table_frame.0 as *mut u8, 0, PAGE_SIZE);
+                
+                *dst_pte = PageTableEntry::new(new_table_frame.page_number(), PTEFlags::V);
+                
+                // Recurse (next level is level - 1)
+                if level > 0 {
+                   self.clone_recursive(level - 1, src_pte.pa(), new_table_frame)?;
+                }
+            }
+        }
+        
+        Some(())
+    }
+
+    /// Recursively free page table frames
+    unsafe fn free_recursive(&self, level: usize, pa: PhysAddr) {
+        let table = &mut *((pa.0) as *mut PageTable);
+        for i in 0..PTE_COUNT {
+            let entry = table.entry(i);
+            if entry.is_valid() {
+                let child_pa = entry.pa();
+                if entry.is_leaf() {
+                    // Only free user pages
+                    if entry.flags().contains(PTEFlags::U) {
+                        dealloc_frame(child_pa);
+                    }
+                } else {
+                    // Free child table
+                    if level > 0 {
+                        self.free_recursive(level - 1, child_pa);
+                        dealloc_frame(child_pa);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for RootPageTable {
+    fn drop(&mut self) {
+        unsafe {
+            self.free_recursive(2, self.root);
+        }
+        dealloc_frame(self.root);
     }
 }
 

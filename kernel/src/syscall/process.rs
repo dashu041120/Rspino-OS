@@ -35,19 +35,33 @@ pub fn sys_getppid() -> isize {
 }
 
 /// sys_clone - create a child process
-/// This is a simplified implementation that only supports fork-like behavior
 pub fn sys_clone(
-    _ctx: &mut TrapContext,
+    ctx: &mut TrapContext,
     _flags: usize,
-    _stack: usize,
+    stack: usize,
     _ptid: usize,
     _tls: usize,
     _ctid: usize,
 ) -> isize {
-    // TODO: Implement proper fork
-    // For now, return error
-    log::warn!("sys_clone not fully implemented");
-    -(SysError::ENOSYS.code() as isize)
+    let current = current().unwrap();
+    
+    // Fork process using current context
+    let new_proc = match current.fork(ctx) {
+        Some(proc) => proc,
+        None => return -(SysError::ENOMEM.code() as isize),
+    };
+    
+    // Set child stack if provided
+    if stack != 0 {
+        new_proc.context.lock().set_sp(stack);
+    }
+    
+    let pid = new_proc.pid();
+    
+    // Add to scheduler
+    add_process(new_proc);
+    
+    pid.0 as isize
 }
 
 /// sys_wait4 - wait for child process
@@ -102,23 +116,31 @@ pub fn sys_sched_yield() -> isize {
 }
 
 /// sys_execve - execute a program
-pub fn sys_execve(pathname: usize, argv: usize, envp: usize) -> isize {
+pub fn sys_execve(pathname: usize, _argv: usize, _envp: usize) -> isize {
+    // Note: argv and envp are currently ignored
     if pathname == 0 {
         return -(SysError::EFAULT.code() as isize);
     }
     
     // Read pathname
     let path = unsafe { read_cstring(pathname) };
-    log::debug!("sys_execve: {}", path);
+    log::info!("sys_execve: {}", path);
     
-    // TODO: Implement actual program loading
-    // - Parse ELF
-    // - Set up new address space
-    // - Set up stack with argv/envp
-    // - Jump to program entry
+    // Read file content
+    let data = match crate::fs::read_file(&path) {
+        Some(data) => data,
+        None => {
+             log::error!("sys_execve: '{}' not found", path);
+             return -(SysError::ENOENT.code() as isize);
+        }
+    };
     
-    log::warn!("sys_execve not fully implemented");
-    -(SysError::ENOENT.code() as isize)
+    // Execute
+    if current().unwrap().exec(&data) {
+        0
+    } else {
+        -(SysError::ENOEXEC.code() as isize)
+    }
 }
 
 /// sys_set_tid_address - set pointer to thread ID
