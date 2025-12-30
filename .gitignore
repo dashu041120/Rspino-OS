@@ -1,0 +1,27 @@
+# Rust artifacts
+target/
+**/*.rs.bk
+Cargo.lock
+
+# IDEs
+.idea/
+.vscode/
+.settings/
+
+# Build artifacts
+*.img
+*.bin
+*.elf
+*.o
+*.a
+*.d
+kernel-qemu
+sdcard.img
+
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Docs
+docs/_build/

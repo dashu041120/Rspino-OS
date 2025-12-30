@@ -1,0 +1,48 @@
+[package]
+name = "rspinos"
+version = "0.1.0"
+edition = "2021"
+authors = ["RspinoOS Team"]
+description = "A RISC-V 64-bit macro kernel for oscomp competition"
+
+[dependencies]
+# Logging
+log = "0.4"
+
+# Bitflags
+bitflags = "2.4"
+
+# Spin locks
+spin = "0.9"
+
+# Lazy initialization
+lazy_static = { version = "1.4", features = ["spin_no_std"] }
+
+# Buddy allocator
+buddy_system_allocator = "0.9"
+
+# RISC-V register access
+riscv = "0.11"
+
+# VirtIO drivers
+virtio-drivers = "0.7"
+
+# FAT filesystem
+fatfs = { git = "https://github.com/Starry-OS/rust-fatfs.git", default-features = false, features = ["alloc", "lfn"] }
+
+# Ext4 filesystem
+lwext4_rust = { path = "../dependencies/lwext4_rust", default-features = false }
+
+# ELF parsing
+xmas-elf = "0.9"
+
+[features]
+default = []
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+opt-level = "s"
