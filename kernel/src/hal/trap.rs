@@ -133,7 +133,12 @@ pub extern "C" fn trap_entry(ctx: *mut TrapContext) {
         Trap::Exception(Exception::UserEnvCall) => {
             // System call
             context.advance_pc(); // Skip ecall
-            crate::syscall::handle_syscall(context);
+            let should_restore = crate::syscall::handle_syscall(context);
+            if !should_restore {
+                // exec/exit was called, context was replaced or process exited
+                // The syscall handler already called __restore or schedule
+                return;
+            }
         }
         Trap::Exception(Exception::LoadPageFault) |
         Trap::Exception(Exception::StorePageFault) |

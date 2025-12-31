@@ -343,6 +343,32 @@ impl File for FAT32File {
     fn writable(&self) -> bool { self.flags.writable() }
 }
 
+/// Directory wrapper for FAT32
+pub struct FAT32Dir {
+    path: String,
+    flags: OpenFlags,
+}
+
+impl FAT32Dir {
+    pub fn new(path: String, flags: OpenFlags) -> Self {
+        Self { path, flags }
+    }
+}
+
+impl File for FAT32Dir {
+    fn read(&self, _buf: &mut [u8]) -> Result<usize, SysError> {
+        Err(SysError::EISDIR)
+    }
+    fn write(&self, _buf: &[u8]) -> Result<usize, SysError> {
+        Err(SysError::EISDIR)
+    }
+    fn stat(&self) -> Result<FileStat, SysError> {
+        Ok(FileStat::new(FileType::Directory, 0, 0))
+    }
+    fn readable(&self) -> bool { true }
+    fn writable(&self) -> bool { true }
+}
+
 /// Open a file in FAT32
 pub fn open_file(path: &str, flags: OpenFlags) -> Result<Arc<dyn File>, SysError> {
     // Acquire lock to check/create
@@ -351,31 +377,47 @@ pub fn open_file(path: &str, flags: OpenFlags) -> Result<Arc<dyn File>, SysError
         let fs = fs_guard.as_mut().ok_or(SysError::ENODEV)?;
         let root = fs.root_dir();
         
-        // Remove leading /
-        let name = path.trim_start_matches('/');
+        // Remove leading / and ./
+        let mut name = path.trim();
+        while name.starts_with('/') {
+            name = &name[1..];
+        }
+        if name.starts_with("./") {
+            name = &name[2..];
+        }
         
         log::info!("fat32::open_file: name={}, flags={:?}", name, flags);
         
-        if root.open_file(name).is_err() {
-            log::info!("fat32::open_file: open failed, checking O_CREAT");
-            if flags.contains(OpenFlags::O_CREAT) {
-                log::info!("fat32::open_file: creating file...");
-                if root.create_file(name).is_err() {
-                    log::error!("fat32::open_file: create failed!");
-                    return Err(SysError::EIO);
-                }
-                log::info!("fat32::open_file: create success");
-            } else {
-                log::info!("fat32::open_file: O_CREAT not set, returning ENOENT");
-                return Err(SysError::ENOENT);
+        if name == "." || name == "" {
+            return Ok(Arc::new(FAT32Dir::new(String::from(name), flags)));
+        }
+        
+        // Try open as File
+        if root.open_file(name).is_ok() {
+            log::info!("fat32::open_file: file exists");
+            return Ok(Arc::new(FAT32File::new(String::from(name), flags)));
+        }
+        
+        // Try open as Dir
+        if root.open_dir(name).is_ok() {
+            log::info!("fat32::open_file: dir exists");
+            return Ok(Arc::new(FAT32Dir::new(String::from(name), flags)));
+        }
+
+        log::info!("fat32::open_file: open failed, checking O_CREAT");
+        if flags.contains(OpenFlags::O_CREAT) {
+            log::info!("fat32::open_file: creating file...");
+            if root.create_file(name).is_err() {
+                log::error!("fat32::open_file: create failed!");
+                return Err(SysError::EIO);
             }
+            log::info!("fat32::open_file: create success");
+            return Ok(Arc::new(FAT32File::new(String::from(name), flags)));
         } else {
-             log::info!("fat32::open_file: file exists");
+            log::info!("fat32::open_file: O_CREAT not set, returning ENOENT");
+            return Err(SysError::ENOENT);
         }
     }
-    
-    let name = String::from(path.trim_start_matches('/'));
-    Ok(Arc::new(FAT32File::new(name, flags)))
 }
 
 /// Create a directory
@@ -384,9 +426,13 @@ pub fn create_dir(path: &str) -> Result<(), SysError> {
     let fs = fs_guard.as_mut().ok_or(SysError::ENODEV)?;
     let root = fs.root_dir();
     
-    let name = path.trim_start_matches('/');
-    
-    let name = path.trim_start_matches('/');
+    let mut name = path.trim();
+    while name.starts_with('/') {
+        name = &name[1..];
+    }
+    if name.starts_with("./") {
+        name = &name[2..];
+    }
     
     // Use map/map_err to drop Dir immediately
     root.create_dir(name)
@@ -400,7 +446,13 @@ pub fn remove_file(path: &str) -> Result<(), SysError> {
     let fs = fs_guard.as_mut().ok_or(SysError::ENODEV)?;
     let root = fs.root_dir();
     
-    let name = path.trim_start_matches('/');
+    let mut name = path.trim();
+    while name.starts_with('/') {
+        name = &name[1..];
+    }
+    if name.starts_with("./") {
+        name = &name[2..];
+    }
     
     // fatfs uses remove for both? Or iterating entries?
     // Based on error message, try 'remove'

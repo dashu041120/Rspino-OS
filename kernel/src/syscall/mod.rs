@@ -72,27 +72,44 @@ mod sysno {
 }
 
 /// Handle a system call
-pub fn handle_syscall(ctx: &mut TrapContext) {
+/// Returns true if we should restore context after syscall (normal case)
+/// Returns false if context was replaced (exec) or process exited
+pub fn handle_syscall(ctx: &mut TrapContext) -> bool {
     let syscall_id = ctx.syscall_id();
     let args = ctx.syscall_args();
     
     // NOTE: PC advance is done in trap_entry before calling handle_syscall
     
+    match syscall_id {
+        // ============================================================
+        // Process management - special cases that don't return normally
+        // ============================================================
+        sysno::SYS_EXIT | sysno::SYS_EXIT_GROUP => {
+            process::sys_exit(args[0] as i32);
+            // Never returns
+        }
+        sysno::SYS_EXECVE => {
+            let result = process::sys_execve(ctx, args[0], args[1], args[2]);
+            if result == 0 {
+                // exec succeeded, context was replaced, don't restore old context
+                return false;
+            }
+            ctx.set_return_value(result as usize);
+            return true;
+        }
+        _ => {}
+    }
+    
     let result: isize = match syscall_id {
         // ============================================================
         // Process management
         // ============================================================
-        sysno::SYS_EXIT => {
-            process::sys_exit(args[0] as i32);
-        }
-        sysno::SYS_EXIT_GROUP => {
-            process::sys_exit(args[0] as i32);
-        }
+        sysno::SYS_EXIT | sysno::SYS_EXIT_GROUP => unreachable!(),
+        sysno::SYS_EXECVE => unreachable!(),
         sysno::SYS_GETPID => process::sys_getpid(),
         sysno::SYS_GETPPID => process::sys_getppid(),
         sysno::SYS_GETTID => process::sys_getpid(), // Same as PID for single-threaded
         sysno::SYS_CLONE => process::sys_clone(ctx, args[0], args[1], args[2], args[3], args[4]),
-        sysno::SYS_EXECVE => process::sys_execve(args[0], args[1], args[2]),
         sysno::SYS_WAIT4 => process::sys_wait4(args[0] as i32, args[1], args[2] as i32),
         sysno::SYS_SCHED_YIELD => process::sys_sched_yield(),
         sysno::SYS_SET_TID_ADDRESS => process::sys_set_tid_address(args[0]),
@@ -174,6 +191,7 @@ pub fn handle_syscall(ctx: &mut TrapContext) {
     };
     
     ctx.set_return_value(result as usize);
+    true
 }
 
 /// Initialize syscall subsystem

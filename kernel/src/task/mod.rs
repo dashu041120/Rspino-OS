@@ -8,7 +8,7 @@ pub mod scheduler;
 
 pub use process::{Process, ProcessState, Pid};
 pub use pid::alloc_pid;
-pub use scheduler::{add_process, current, schedule, yield_now, exit_current, block_current};
+pub use scheduler::{add_process, add_process_priority, current, schedule, yield_now, exit_current, block_current};
 
 use alloc::sync::Arc;
 

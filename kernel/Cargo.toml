@@ -31,7 +31,7 @@ virtio-drivers = "0.7"
 fatfs = { git = "https://github.com/Starry-OS/rust-fatfs.git", default-features = false, features = ["alloc", "lfn"] }
 
 # Ext4 filesystem
-lwext4_rust = { path = "../dependencies/lwext4_rust", default-features = false }
+# lwext4_rust = { path = "../dependencies/lwext4_rust", default-features = false }
 
 # ELF parsing
 xmas-elf = "0.9"

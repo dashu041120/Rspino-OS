@@ -6,7 +6,7 @@ pub mod fd;
 pub mod vfs;
 pub mod stdio;
 pub mod fat32;
-pub mod ext4;
+// pub mod ext4;
 
 pub use fd::{FileDescriptor, FdTable};
 pub use vfs::{File, FileType, FileStat, OpenFlags};

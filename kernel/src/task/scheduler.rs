@@ -36,6 +36,12 @@ impl Scheduler {
         self.ready_queue.push_back(proc);
     }
     
+    /// Add a process to the FRONT of ready queue (priority scheduling)
+    pub fn add_priority(&mut self, proc: Arc<Process>) {
+        proc.set_state(ProcessState::Ready);
+        self.ready_queue.push_front(proc);
+    }
+    
     /// Pick the next process to run
     pub fn pick_next(&mut self) -> Option<Arc<Process>> {
         self.ready_queue.pop_front()
@@ -58,6 +64,11 @@ impl Scheduler {
 /// Add a process to the scheduler
 pub fn add_process(proc: Arc<Process>) {
     SCHEDULER.lock().add(proc);
+}
+
+/// Add a process to the scheduler with priority (front of queue)
+pub fn add_process_priority(proc: Arc<Process>) {
+    SCHEDULER.lock().add_priority(proc);
 }
 
 /// Get the current running process
@@ -84,8 +95,10 @@ pub fn schedule() {
         let next = SCHEDULER.lock().pick_next();
         
         if let Some(next) = next {
+            log::info!("Scheduling PID {}", next.pid().0);
             let ctx_ptr = {
                  let ctx = next.context.lock();
+                 log::info!("  sepc={:#x}, sp={:#x}, a0={:#x}", ctx.sepc, ctx.regs[2], ctx.regs[10]);
                  &*ctx as *const _ as usize
             };
             
@@ -116,7 +129,19 @@ pub fn schedule() {
         }
     }
     
-    // Idle loop
+    // No more processes in ready queue
+    // Check if there are any running or blocked processes that might resume
+    // If we had no current process and queue is empty, we can shutdown
+    let had_current = CURRENT.lock().is_some();
+    
+    if !had_current {
+        // No current process and empty queue - all processes finished, shutdown
+        log::info!("All processes completed. Shutting down...");
+        crate::sbi::shutdown(false);
+    }
+    
+    // There might still be blocked processes waiting for something
+    // Wait for interrupt and try again
     unsafe { riscv::asm::wfi(); }
     schedule();
 }
@@ -125,9 +150,9 @@ pub fn schedule() {
 /// Run all tasks (entry point for scheduler)
 pub fn run_tasks() -> ! {
     schedule();
-    loop {
-       unsafe { riscv::asm::wfi(); }
-    }
+    // If we return from schedule, all processes are done
+    log::info!("Scheduler completed. Shutting down...");
+    crate::sbi::shutdown(false);
 }
 
 /// Yield CPU voluntarily
@@ -153,11 +178,11 @@ pub fn exit_current(exit_code: i32) -> ! {
     // Reparent children to init (PID 1)
     // TODO: Implement after init process is created
     
-    // Wake up parent if waiting
+    // Wake up parent if waiting (with priority so it runs next)
     if let Some(parent) = current.parent() {
         if parent.state() == ProcessState::Blocked {
             parent.set_state(ProcessState::Ready);
-            add_process(parent);
+            add_process_priority(parent);
         }
     }
     

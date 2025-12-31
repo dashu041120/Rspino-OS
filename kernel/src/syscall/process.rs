@@ -2,7 +2,7 @@
 //!
 //! Implements clone, exit, wait, getpid, getppid, etc.
 
-use crate::task::{self, current, Pid, Process, ProcessState, alloc_pid, add_process};
+use crate::task::{self, current, Pid, Process, ProcessState, alloc_pid, add_process, add_process_priority};
 use crate::hal::trap::TrapContext;
 use super::{SysError, SysResult};
 use alloc::sync::Arc;
@@ -30,8 +30,8 @@ pub fn sys_getppid() -> isize {
             return parent.pid().0 as isize;
         }
     }
-    // No parent or no current process
-    0
+    // No parent (orphaned or init), return 1 (init)
+    1
 }
 
 /// sys_clone - create a child process
@@ -58,8 +58,14 @@ pub fn sys_clone(
     
     let pid = new_proc.pid();
     
-    // Add to scheduler
-    add_process(new_proc);
+    {
+        let ctx = new_proc.context.lock();
+        log::info!("sys_clone: parent={} created child={}, child sepc={:#x}, sp={:#x}, a0={}",
+            current.pid().0, pid.0, ctx.sepc, ctx.regs[2], ctx.regs[10]);
+    }
+    
+    // Add to scheduler with priority (front of queue) so child runs soon
+    add_process_priority(new_proc);
     
     pid.0 as isize
 }
@@ -116,7 +122,8 @@ pub fn sys_sched_yield() -> isize {
 }
 
 /// sys_execve - execute a program
-pub fn sys_execve(pathname: usize, _argv: usize, _envp: usize) -> isize {
+/// On success, this function does NOT return - it jumps directly to new process
+pub fn sys_execve(ctx: &mut TrapContext, pathname: usize, _argv: usize, _envp: usize) -> isize {
     // Note: argv and envp are currently ignored
     if pathname == 0 {
         return -(SysError::EFAULT.code() as isize);
@@ -135,8 +142,28 @@ pub fn sys_execve(pathname: usize, _argv: usize, _envp: usize) -> isize {
         }
     };
     
-    // Execute
-    if current().unwrap().exec(&data) {
+    // Execute - replaces current process memory and context
+    let proc = current().unwrap();
+    if proc.exec(&data) {
+        // exec() replaced the TrapContext in proc.context
+        // Get the new context and restore to it
+        let new_ctx = proc.context.lock();
+        let new_ctx_ptr = &*new_ctx as *const TrapContext as usize;
+        drop(new_ctx); // Release lock before __restore
+        
+        // Switch to process page table
+        let proc_satp = {
+            let memory = proc.memory.lock();
+            memory.page_table.as_ref().unwrap().satp()
+        };
+        
+        unsafe {
+            riscv::register::satp::write(proc_satp);
+            riscv::asm::sfence_vma_all();
+            riscv::register::sscratch::write(new_ctx_ptr);
+            crate::hal::trap::__restore(new_ctx_ptr);
+        }
+        // Never reaches here
         0
     } else {
         -(SysError::ENOEXEC.code() as isize)
