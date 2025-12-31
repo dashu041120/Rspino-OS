@@ -33,7 +33,7 @@ QEMU_FLAGS += -drive file=$(SDCARD),if=none,format=raw,id=x0 \
 	-device virtio-blk-device,drive=x0,bus=virtio-mmio-bus.0
 endif
 
-.PHONY: all build clean run debug
+.PHONY: all build clean run debug setup-cargo
 
 # Default target for oscomp competition
 all: $(KERNEL_QEMU)
@@ -44,8 +44,15 @@ $(KERNEL_QEMU): build
 	cp $(KERNEL_ELF) $(KERNEL_QEMU)
 	@echo "Build complete: $(KERNEL_QEMU)"
 
+# Setup cargo config (rename cargo_config to .cargo for offline builds)
+setup-cargo:
+	@if [ -d "kernel/cargo_config" ] && [ ! -d "kernel/.cargo" ]; then \
+		echo "Setting up kernel/.cargo from kernel/cargo_config..."; \
+		mv kernel/cargo_config kernel/.cargo; \
+	fi
+
 # Build the kernel
-build:
+build: setup-cargo
 	@echo "Building RspinoOS kernel..."
 	cd kernel && cargo build $(CARGO_FLAGS)
 

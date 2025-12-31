@@ -1,7 +1,6 @@
 # Rust artifacts
 target/
 **/*.rs.bk
-Cargo.lock
 
 # IDEs
 .idea/
@@ -9,14 +8,12 @@ Cargo.lock
 .settings/
 
 # Build artifacts
-*.img
 *.bin
 *.elf
 *.o
 *.a
 *.d
 kernel-qemu
-sdcard.img
 
 # Python
 __pycache__/
@@ -25,3 +22,8 @@ venv/
 
 # Docs
 docs/_build/
+
+# Do NOT ignore these - needed for offline build
+# vendor/
+# cargo_config/
+# sdcard.img
