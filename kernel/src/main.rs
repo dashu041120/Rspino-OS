@@ -92,10 +92,8 @@ pub extern "C" fn rust_main(hart_id: usize, dtb_addr: usize) -> ! {
     let mut test_binaries: alloc::vec::Vec<(String, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
     
     for name in files {
-        // Filter test cases - exclude tests that hang or need more complex support
-        if name == "clone" || name == "getppid" || name == "test_echo" 
-            || name == "mmap" || name == "munmap" || name == "sleep"
-            || name == "wait" || name == "waitpid" || name == "yield" {
+        // Only exclude test_echo (it's used by execve test, not a standalone test)
+        if name == "test_echo" {
             continue;
         }
         

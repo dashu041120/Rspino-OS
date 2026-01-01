@@ -4,12 +4,12 @@
 
 use crate::task::{self, current, Pid, Process, ProcessState, alloc_pid, add_process, add_process_priority};
 use crate::hal::trap::TrapContext;
+use crate::println;
 use super::{SysError, SysResult};
 use alloc::sync::Arc;
 
 /// sys_exit - terminate the current process
 pub fn sys_exit(exit_code: i32) -> ! {
-    log::info!("Process exiting with code {}", exit_code);
     task::exit_current(exit_code);
 }
 
@@ -58,12 +58,6 @@ pub fn sys_clone(
     
     let pid = new_proc.pid();
     
-    {
-        let ctx = new_proc.context.lock();
-        log::info!("sys_clone: parent={} created child={}, child sepc={:#x}, sp={:#x}, a0={}",
-            current.pid().0, pid.0, ctx.sepc, ctx.regs[2], ctx.regs[10]);
-    }
-    
     // Add to scheduler with priority (front of queue) so child runs soon
     add_process_priority(new_proc);
     
@@ -78,6 +72,7 @@ pub fn sys_wait4(pid: i32, wstatus: usize, options: i32) -> isize {
         Some(p) => p,
         None => return -(SysError::ESRCH.code() as isize),
     };
+    
     
     loop {
         // Check for zombie children
@@ -110,8 +105,11 @@ pub fn sys_wait4(pid: i32, wstatus: usize, options: i32) -> isize {
             return 0;
         }
         
-        // Block and wait
-        task::block_current();
+        // Yield and try again later
+        // Note: We return -EAGAIN and the syscall handler returns this to userspace
+        // The userspace retry mechanism will call wait again
+        // This is simpler than true blocking which requires kernel context save/restore
+        return -(SysError::EAGAIN.code() as isize);
     }
 }
 
@@ -131,7 +129,6 @@ pub fn sys_execve(ctx: &mut TrapContext, pathname: usize, _argv: usize, _envp: u
     
     // Read pathname
     let path = unsafe { read_cstring(pathname) };
-    log::info!("sys_execve: {}", path);
     
     // Read file content
     let data = match crate::fs::read_file(&path) {

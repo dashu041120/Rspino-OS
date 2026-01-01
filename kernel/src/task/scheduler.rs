@@ -3,6 +3,7 @@
 //! Simple round-robin scheduler for process management.
 
 use alloc::collections::VecDeque;
+use alloc::vec::Vec;
 use alloc::sync::Arc;
 use spin::Mutex;
 use core::cell::RefCell;
@@ -20,6 +21,8 @@ static CURRENT: Mutex<Option<Arc<Process>>> = Mutex::new(None);
 pub struct Scheduler {
     /// Ready queue
     ready_queue: VecDeque<Arc<Process>>,
+    /// Blocked processes (kept alive for waking up)
+    blocked_list: Vec<Arc<Process>>,
 }
 
 impl Scheduler {
@@ -27,6 +30,7 @@ impl Scheduler {
     pub const fn new() -> Self {
         Self {
             ready_queue: VecDeque::new(),
+            blocked_list: Vec::new(),
         }
     }
     
@@ -47,12 +51,27 @@ impl Scheduler {
         self.ready_queue.pop_front()
     }
     
-    /// Return a process to the ready queue
+    /// Return a process to the ready queue or blocked list
     pub fn yield_current(&mut self, proc: Arc<Process>) {
-        if proc.state() == ProcessState::Running {
-            proc.set_state(ProcessState::Ready);
-            self.ready_queue.push_back(proc);
+        match proc.state() {
+            ProcessState::Running => {
+                proc.set_state(ProcessState::Ready);
+                self.ready_queue.push_back(proc);
+            }
+            ProcessState::Blocked => {
+                // Keep in blocked list so it stays alive
+                self.blocked_list.push(proc);
+            }
+            _ => {
+                // Zombie or other - don't add back
+            }
         }
+    }
+    
+    /// Unblock a process - remove from blocked list and add to ready queue
+    pub fn unblock(&mut self, proc: &Arc<Process>) {
+        // Remove from blocked list
+        self.blocked_list.retain(|p| p.pid() != proc.pid());
     }
     
     /// Get number of ready processes
@@ -67,8 +86,11 @@ pub fn add_process(proc: Arc<Process>) {
 }
 
 /// Add a process to the scheduler with priority (front of queue)
+/// Also removes from blocked_list if present
 pub fn add_process_priority(proc: Arc<Process>) {
-    SCHEDULER.lock().add_priority(proc);
+    let mut sched = SCHEDULER.lock();
+    sched.unblock(&proc);
+    sched.add_priority(proc);
 }
 
 /// Get the current running process
@@ -95,10 +117,8 @@ pub fn schedule() {
         let next = SCHEDULER.lock().pick_next();
         
         if let Some(next) = next {
-            log::info!("Scheduling PID {}", next.pid().0);
             let ctx_ptr = {
                  let ctx = next.context.lock();
-                 log::info!("  sepc={:#x}, sp={:#x}, a0={:#x}", ctx.sepc, ctx.regs[2], ctx.regs[10]);
                  &*ctx as *const _ as usize
             };
             
@@ -202,7 +222,8 @@ pub fn exit_current(exit_code: i32) -> ! {
 pub fn block_current() {
     if let Some(current) = current() {
         current.set_state(ProcessState::Blocked);
-        set_current(None);
+        // Keep in CURRENT but marked as blocked - schedule() won't yield it back
+        // This keeps the Arc alive so child can wake us up
         schedule();
     }
 }

@@ -76,7 +76,6 @@ pub fn sys_openat(dirfd: i32, pathname: usize, flags: u32, _mode: u32) -> isize 
              }
         },
         Err(e) => {
-            log::error!("sys_openat failed: {:?}", e);
             -(e.code() as isize)
         }
     }

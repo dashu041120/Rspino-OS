@@ -386,35 +386,27 @@ pub fn open_file(path: &str, flags: OpenFlags) -> Result<Arc<dyn File>, SysError
             name = &name[2..];
         }
         
-        log::info!("fat32::open_file: name={}, flags={:?}", name, flags);
-        
         if name == "." || name == "" {
             return Ok(Arc::new(FAT32Dir::new(String::from(name), flags)));
         }
         
         // Try open as File
         if root.open_file(name).is_ok() {
-            log::info!("fat32::open_file: file exists");
             return Ok(Arc::new(FAT32File::new(String::from(name), flags)));
         }
         
         // Try open as Dir
         if root.open_dir(name).is_ok() {
-            log::info!("fat32::open_file: dir exists");
             return Ok(Arc::new(FAT32Dir::new(String::from(name), flags)));
         }
 
-        log::info!("fat32::open_file: open failed, checking O_CREAT");
         if flags.contains(OpenFlags::O_CREAT) {
-            log::info!("fat32::open_file: creating file...");
             if root.create_file(name).is_err() {
                 log::error!("fat32::open_file: create failed!");
                 return Err(SysError::EIO);
             }
-            log::info!("fat32::open_file: create success");
             return Ok(Arc::new(FAT32File::new(String::from(name), flags)));
         } else {
-            log::info!("fat32::open_file: O_CREAT not set, returning ENOENT");
             return Err(SysError::ENOENT);
         }
     }
