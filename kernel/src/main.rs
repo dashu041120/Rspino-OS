@@ -91,42 +91,100 @@ pub extern "C" fn rust_main(hart_id: usize, dtb_addr: usize) -> ! {
     let files = fs::list_root_files();
     println!("Found {} files", files.len());
     
-    // Preload all test binaries to avoid FAT32/VirtIO issues during execution
-    let mut test_binaries: alloc::vec::Vec<(String, alloc::vec::Vec<u8>)> = alloc::vec::Vec::new();
+    // Collect test names (excluding special files)
+    let mut test_names: alloc::vec::Vec<String> = alloc::vec::Vec::new();
     
     for name in files {
-        // Exclude tests that cause issues:
-        // - test_echo: used by execve test, not standalone
-        // - clone: requires full clone with function pointer
+        // Exclude non-test files or problematic tests
         if name == "test_echo" || name == "clone" {
             continue;
         }
-        
-        // Read file
+        // Only include executable tests
         if let Some(data) = fs::read_file(&name) {
-            // Verify ELF magic
             if crate::loader::is_valid_elf(&data) {
-                println!("Loaded {} ({} bytes)", name, data.len());
-                test_binaries.push((name, data));
+                println!("Found test: {}", name);
+                test_names.push(name);
             }
         }
     }
     
-    println!("Loaded {} test binaries", test_binaries.len());
+    println!("Found {} tests to run", test_names.len());
     
-    // Create processes for all tests
-    for (name, data) in &test_binaries {
+    // Run tests serially - execute one at a time
+    for name in &test_names {
+        // Read file
+        let data = match fs::read_file(name) {
+            Some(d) => d,
+            None => continue,
+        };
+        
+        // Create and run process
         let pid = task::alloc_pid();
         let process = task::Process::new(pid);
         
-        if process.exec(data) {
+        if process.exec(&data) {
             task::add_process(process);
-            println!("Created {} as PID {}", name, pid.0);
-        } else {
-            println!("Failed to exec {}", name);
+            run_single_process();
         }
     }
     
-    println!("Starting scheduler...");
-    task::scheduler::run_tasks();
+    println!("All tests completed!");
+    crate::sbi::shutdown(false);
+}
+
+/// Run scheduler until the current process (and its children) complete
+fn run_single_process() {
+    use crate::task::scheduler::{SCHEDULER, PROCESSOR};
+    use crate::task::{ProcessState, __switch};
+    use crate::task::context::TaskContext;
+    
+    loop {
+        let mut processor = PROCESSOR.lock();
+        let mut scheduler = SCHEDULER.lock();
+        
+        let blocked_len = scheduler.blocked_list.len();
+        let ready_len = scheduler.ready_queue_len();
+        
+        if let Some(task) = scheduler.pick_next() {
+            let state = task.state();
+            
+            // Skip zombies
+            if state == ProcessState::Zombie {
+                drop(scheduler);
+                drop(processor);
+                continue;
+            }
+            
+            let idle_task_cx_ptr = processor.get_idle_task_cx_ptr();
+            let mut task_inner = task.task_cx.lock();
+            let next_task_cx_ptr = &mut *task_inner as *mut TaskContext;
+            
+            task.set_state(ProcessState::Running);
+            processor.current = Some(task.clone());
+            
+            drop(task_inner);
+            drop(scheduler);
+            drop(processor);
+            
+            unsafe {
+                __switch(idle_task_cx_ptr, next_task_cx_ptr);
+            }
+        } else {
+            // No ready tasks
+            drop(scheduler);
+            drop(processor);
+            
+            if blocked_len == 0 && ready_len == 0 {
+                // No tasks at all - this test is done
+                return;
+            }
+            
+            // Wait for timer interrupt to wake blocked processes
+            unsafe { 
+                riscv::register::sstatus::set_sie();
+                riscv::asm::wfi(); 
+                riscv::register::sstatus::clear_sie();
+            }
+        }
+    }
 }

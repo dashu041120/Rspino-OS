@@ -253,7 +253,7 @@ impl Process {
         // Map kernel space (identity)
         use crate::mm::{config, map_identity, PTEFlags, PAGE_SIZE, PhysAddr};
         
-        // Identity map kernel sections 
+        // Identity map kernel sections and available memory
         let (stext, etext) = config::kernel_text();
         let (srodata, erodata) = config::kernel_rodata();
         let (sdata, edata) = config::kernel_data();
@@ -264,6 +264,7 @@ impl Process {
         map_identity(&mut page_table, srodata, erodata, PTEFlags::R);
         map_identity(&mut page_table, sdata, edata, PTEFlags::R | PTEFlags::W);
         map_identity(&mut page_table, sbss, ebss, PTEFlags::R | PTEFlags::W);
+        // Map all available memory so kernel can access any allocated frame
         map_identity(&mut page_table, avail_start, avail_end, PTEFlags::R | PTEFlags::W);
         
         // Map MMIO

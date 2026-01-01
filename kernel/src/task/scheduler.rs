@@ -14,12 +14,12 @@ use super::context::TaskContext;
 use super::switch::__switch;
 
 /// Global scheduler instance
-static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
+pub static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
 /// The Processor that manages the current running task and idle context
 pub struct Processor {
     /// Current running process
-    current: Option<Arc<Process>>,
+    pub current: Option<Arc<Process>>,
     /// Context of the idle loop (scheduler loop)
     idle_task_cx: TaskContext,
 }
@@ -32,7 +32,7 @@ impl Processor {
         }
     }
     
-    fn get_idle_task_cx_ptr(&mut self) -> *mut TaskContext {
+    pub fn get_idle_task_cx_ptr(&mut self) -> *mut TaskContext {
         &mut self.idle_task_cx as *mut _
     }
     
@@ -54,7 +54,7 @@ pub struct Scheduler {
     /// Ready queue
     ready_queue: VecDeque<Arc<Process>>,
     /// Blocked processes (kept alive for waking up)
-    blocked_list: Vec<Arc<Process>>,
+    pub blocked_list: Vec<Arc<Process>>,
 }
 
 impl Scheduler {
@@ -97,6 +97,11 @@ impl Scheduler {
     /// Pick the next process to run
     pub fn pick_next(&mut self) -> Option<Arc<Process>> {
         self.ready_queue.pop_front()
+    }
+    
+    /// Get ready queue length
+    pub fn ready_queue_len(&self) -> usize {
+        self.ready_queue.len()
     }
     
     /// Return a process to the ready queue or blocked list
@@ -212,6 +217,8 @@ pub fn schedule(switched_task_cx_ptr: *mut TaskContext) {
     unsafe {
         __switch(switched_task_cx_ptr, idle_task_cx_ptr);
     }
+    // When we return here, we've been rescheduled (for yield_now)
+    // For exit_current, we never return here
 }
 
 /// Yield CPU voluntarily
@@ -292,6 +299,13 @@ pub fn exit_current(exit_code: i32) -> ! {
     // Release from processor BEFORE releasing memory
     // This ensures timer interrupt won't try to yield a zombie
     set_current(None);
+    
+    // Switch to kernel page table BEFORE releasing user page table
+    // This prevents page faults when we drop the user page table
+    unsafe {
+        riscv::register::satp::write(crate::mm::KERNEL_SATP);
+        riscv::asm::sfence_vma_all();
+    }
     
     // Now safe to release memory
     {
