@@ -115,15 +115,17 @@ pub const USER_HEAP_INITIAL_SIZE: usize = 4 * 1024 * 1024; // 4 MB
 pub const KERNEL_SPACE_START: usize = 0xFFFF_FFC0_0000_0000;
 
 /// Physical to virtual offset for kernel direct mapping
-/// We use identity mapping for devices for now, to keep it simple
-pub const PHYS_VIRT_OFFSET: usize = KERNEL_SPACE_START;
+/// We use identity mapping (PA == VA), so offset is 0
+pub const PHYS_VIRT_OFFSET: usize = 0;
 
 /// Convert physical address to virtual (kernel direct mapping)
+/// With identity mapping, VA == PA
 pub fn phys_to_virt(pa: PhysAddr) -> VirtAddr {
-    VirtAddr(pa.0 + PHYS_VIRT_OFFSET)
+    VirtAddr(pa.0)
 }
 
 /// Convert virtual address to physical (kernel direct mapping)
+/// With identity mapping, VA == PA
 pub fn virt_to_phys(va: VirtAddr) -> PhysAddr {
-    PhysAddr(va.0 - PHYS_VIRT_OFFSET)
+    PhysAddr(va.0)
 }

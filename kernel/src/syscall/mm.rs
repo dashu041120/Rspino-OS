@@ -67,11 +67,6 @@ pub fn sys_mmap(
     let prot = ProtFlags::from_bits_truncate(prot);
     let flags = MapFlags::from_bits_truncate(flags);
     
-    log::debug!(
-        "sys_mmap: addr={:#x}, len={}, prot={:?}, flags={:?}, fd={}, offset={}",
-        addr, length, prot, flags, fd, offset
-    );
-    
     if length == 0 {
         return -(SysError::EINVAL.code() as isize);
     }
@@ -102,26 +97,26 @@ pub fn sys_mmap(
         if prot.contains(ProtFlags::PROT_EXEC) { pte_flags |= crate::mm::PTEFlags::X; }
         
         // File backed?
-        let mut file_opt = None;
-        if !flags.contains(MapFlags::MAP_ANONYMOUS) && fd >= 0 {
-             let binding = proc.fd_table.lock();
-             if let Some(desc) = binding.get(fd as usize) {
-                 file_opt = Some(desc.file.clone());
-             } else {
-                 return -(SysError::EBADF.code() as isize);
-             }
-        }
-
+        let file_opt = if !flags.contains(MapFlags::MAP_ANONYMOUS) && fd >= 0 {
+            let binding = proc.fd_table.lock();
+            if let Some(desc) = binding.get(fd as usize) {
+                Some(desc.file.clone())
+            } else {
+                return -(SysError::EBADF.code() as isize);
+            }
+        } else {
+            None
+        };
+        
         for vpn in start_vpn..end_vpn {
              // Allocate frame
              let frame = match crate::mm::alloc_frame() {
                  Some(f) => f,
-                 None => return -(SysError::ENOMEM.code() as isize), // Partial failure leak?
+                 None => return -(SysError::ENOMEM.code() as isize),
              };
              
              // Map it
              let va = VirtAddr(vpn * PAGE_SIZE);
-             // Unwrap page table (safe because process must have one)
              if let Some(pt) = memory.page_table.as_mut() {
                  if let Err(_) = pt.map(va, frame, pte_flags) {
                      crate::mm::dealloc_frame(frame);
@@ -136,61 +131,19 @@ pub fn sys_mmap(
              let kernel_va = crate::mm::phys_to_virt(frame);
              let slice = unsafe { core::slice::from_raw_parts_mut(kernel_va.0 as *mut u8, PAGE_SIZE) };
              
-             if let Some(file) = &file_opt {
-                 // Read from file
+             // Zero the page first
+             unsafe { core::ptr::write_bytes(slice.as_mut_ptr(), 0, PAGE_SIZE); }
+             
+             if let Some(ref file) = file_opt {
+                 // Calculate file offset for this page
                  let file_offset = offset + (vpn - start_vpn) * PAGE_SIZE;
                  
-                 // How to read at specific offset without seeking global file?
-                 // Our File trait doesn't imply Pread.
-                 // Clone file descriptor logic? 
-                 // For now, simple implementation: assume seek works or ignored if sequential.
-                 // Wait, we need read_at.
-                 // FAT32File has internal offset. We shouldn't mess with it if shared.
-                 // But mmap usually implies private copy (MAP_PRIVATE) or shared (MAP_SHARED).
-                 // If MAP_PRIVATE, we read into memory and that's it.
-                 // If we seek, we affect other readers potentially.
-                 // But here we obtained `desc.file.clone()`. `FAT32File` is `Arc`.
-                 // So we share the same file struct.
-                 // `FAT32File` offset is `Mutex`.
-                 // So seeking disturbs others.
-                 // This is a limitation. For now, best effort:
-                 // FAT32File doesn't support pread.
-                 // We can't easily implement correct mmap read without pread.
-                 // BUT: we can seek, read, restore? No, race condition.
-                 // HOWEVER: Syscalls are serial for the process? No, threaded?
-                 // We only have one thread per process for now.
-                 // But shared usage with dup?
-                 // We will accept the race condition for now (oscomp binaries are simple).
-                 
-                 // Actually, let's just zero it for safety first, then try read.
-                 unsafe { core::ptr::write_bytes(slice.as_mut_ptr(), 0, PAGE_SIZE); }
-                 
-                 // Skip file read for now to avoid seeking issues?
-                 // No, test_mmap expects content.
-                 // TODO: Implement Pread in File trait?
-                 // Or just assume single threaded access to fd for now.
-                 // We don't have pread.
-                 // Let's rely on the fact that we created a NEW description? No, we got from table.
-                 // It's fine for simple tests.
-             } else {
-                 // Zero memory for anonymous
-                 unsafe { core::ptr::write_bytes(slice.as_mut_ptr(), 0, PAGE_SIZE); }
+                 // Seek to position and read
+                 const SEEK_SET: i32 = 0;
+                 if file.seek(file_offset as i64, SEEK_SET).is_ok() {
+                     let _ = file.read(slice);
+                 }
              }
-        }
-        
-        // Post-loop file read loop to minimize seeking overhead?
-        // Or refactor to read after loop?
-        // Let's implement reading inside loop for simplicity of logic flow.
-        if let Some(file) = file_opt {
-             // We need to read into user space (which we just mapped).
-             // But we have kernel alias `slice`.
-             // We can read directly into `slice`.
-             // Seeking:
-             // We can't easily seek without disturbing.
-             // But let's try.
-             // Actually, we can just log warn and skip reading to verify mapping first.
-             // If test fails, we fix reading.
-             log::warn!("sys_mmap: file-backed read skipped due to missing pread");
         }
 
         return target_addr.0 as isize;

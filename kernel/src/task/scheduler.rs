@@ -68,12 +68,28 @@ impl Scheduler {
     
     /// Add a process to the ready queue
     pub fn add(&mut self, proc: Arc<Process>) {
+        // Don't add zombie or terminated processes
+        if proc.state() == ProcessState::Zombie {
+            return;
+        }
+        // Don't add if already in ready queue
+        if self.ready_queue.iter().any(|p| p.pid() == proc.pid()) {
+            return;
+        }
         proc.set_state(ProcessState::Ready);
         self.ready_queue.push_back(proc);
     }
     
     /// Add a process to the FRONT of ready queue (priority scheduling)
     pub fn add_priority(&mut self, proc: Arc<Process>) {
+        // Don't add zombie or terminated processes
+        if proc.state() == ProcessState::Zombie {
+            return;
+        }
+        // Don't add if already in ready queue
+        if self.ready_queue.iter().any(|p| p.pid() == proc.pid()) {
+            return;
+        }
         proc.set_state(ProcessState::Ready);
         self.ready_queue.push_front(proc);
     }
@@ -138,6 +154,17 @@ pub fn run_tasks() -> ! {
         let mut scheduler = SCHEDULER.lock();
         
         if let Some(task) = scheduler.pick_next() {
+            let pid = task.pid();
+            let state = task.state();
+            
+            // Sanity check: never run a zombie
+            if state == ProcessState::Zombie {
+                log::error!("run_tasks: picked zombie PID {}, skipping!", pid.0);
+                drop(scheduler);
+                drop(processor);
+                continue;
+            }
+            
             let idle_task_cx_ptr = processor.get_idle_task_cx_ptr();
             let mut task_inner = task.task_cx.lock();
             let next_task_cx_ptr = &mut *task_inner as *mut TaskContext;
@@ -155,16 +182,23 @@ pub fn run_tasks() -> ! {
             }
             // We return here when the task yields back to idle
         } else {
-            // No ready tasks
+            // No ready tasks - check if we should shutdown
+            let should_shutdown = scheduler.ready_queue.is_empty() && scheduler.blocked_list.is_empty();
+            
             drop(scheduler);
             drop(processor);
             
-            // Check shutdown condition
-            // For now, simpler check: if we have no current task and scheduler is empty?
-            // Actually processor.current is None here.
+            if should_shutdown {
+                log::info!("All tasks completed. Shutting down...");
+                crate::sbi::shutdown(false);
+            }
             
-            // Wait for interrupt
-            unsafe { riscv::asm::wfi(); }
+            // Wait for timer interrupt to wake us
+            unsafe { 
+                riscv::register::sstatus::set_sie();
+                riscv::asm::wfi(); 
+                riscv::register::sstatus::clear_sie();
+            }
         }
     }
 }
@@ -195,6 +229,18 @@ pub fn yield_now() {
     
     drop(task_inner);
     schedule(task_cx_ptr);
+    
+    // When we return here, we've been rescheduled.
+    // Switch back to our page table since we were yielded mid-syscall.
+    let task = current().expect("yield_now: no current task after reschedule");
+    let satp = {
+        let memory = task.memory.lock();
+        memory.page_table.as_ref().expect("yield_now: no page table").satp()
+    };
+    unsafe {
+        riscv::register::satp::write(satp);
+        riscv::asm::sfence_vma_all();
+    }
 }
 
 /// Block the current process
@@ -212,39 +258,54 @@ pub fn block_current() {
     
     drop(task_inner);
     schedule(task_cx_ptr);
+    
+    // When we return here, we've been unblocked and rescheduled.
+    // Switch back to our page table.
+    let task = current().expect("block_current: no current task after reschedule");
+    let satp = {
+        let memory = task.memory.lock();
+        memory.page_table.as_ref().expect("block_current: no page table").satp()
+    };
+    unsafe {
+        riscv::register::satp::write(satp);
+        riscv::asm::sfence_vma_all();
+    }
 }
 
 /// Exit the current process with an exit code
 pub fn exit_current(exit_code: i32) -> ! {
+    // Disable interrupts during exit to prevent timer interrupts from calling yield_now
+    // while we're in an inconsistent state (page table released but still "current")
+    unsafe { riscv::register::sstatus::clear_sie(); }
+    
     let task = current().expect("exit_current: no current task");
     
     // Set exit code and state
     task.set_exit_code(exit_code);
     task.set_state(ProcessState::Zombie);
-
-    // Release memory (page table and frames) to prevent leaks while Zombie
+    
+    // Wake up parent if waiting (with priority so it runs next)
+    if let Some(parent) = task.parent() {
+        add_process_priority(parent);
+    }
+    
+    // Release from processor BEFORE releasing memory
+    // This ensures timer interrupt won't try to yield a zombie
+    set_current(None);
+    
+    // Now safe to release memory
     {
         let mut memory = task.memory.lock();
         memory.page_table = None;
     }
     
-    // Wake up parent if waiting (with priority so it runs next)
-    if let Some(parent) = task.parent() {
-        // Need to check blocked_list directly? 
-        // Or simply unblock it via scheduler which checks blocked_list
-        add_process_priority(parent);
-    }
-    
     let mut task_inner = task.task_cx.lock();
     let task_cx_ptr = &mut *task_inner as *mut TaskContext;
-    
-    // Release from processor
-    set_current(None);
     
     drop(task_inner);
     schedule(task_cx_ptr);
     
-    // Should never reach here
+    // Should never reach here - schedule should never return for a zombie
     panic!("Unreachable in exit_current");
 }
 

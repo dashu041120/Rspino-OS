@@ -1,0 +1,16 @@
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source."git+https://github.com/Starry-OS/rust-fatfs.git"]
+git = "https://github.com/Starry-OS/rust-fatfs.git"
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "../vendor"
+
+[build]
+target = "riscv64gc-unknown-none-elf"
+
+[target.riscv64gc-unknown-none-elf]
+rustflags = ["-Clink-arg=-Tsrc/linker.ld"]
+

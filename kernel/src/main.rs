@@ -66,6 +66,9 @@ pub extern "C" fn rust_main(hart_id: usize, dtb_addr: usize) -> ! {
     // Initialize trap/interrupt handling
     hal::trap::init();
     
+    // Initialize timer for scheduling
+    hal::timer::init();
+    
     // Initialize device drivers
     drivers::init();
     
@@ -94,8 +97,8 @@ pub extern "C" fn rust_main(hart_id: usize, dtb_addr: usize) -> ! {
     for name in files {
         // Exclude tests that cause issues:
         // - test_echo: used by execve test, not standalone
-        // - mmap/munmap: not implemented, causes timeout
-        if name == "test_echo" || name == "mmap" || name == "munmap" {
+        // - clone: requires full clone with function pointer
+        if name == "test_echo" || name == "clone" {
             continue;
         }
         

@@ -78,38 +78,8 @@ fn init_kernel_page_table() {
     // Map available memory (RW)
     map_range(avail_start, avail_end, PTEFlags::R | PTEFlags::W);
 
-    // Identity map kernel sections (for safe transition)
-    // We need this because we are running at physical addresses when we switch SATP
-    for vpn in stext.page_number()..etext.page_align_up().page_number() {
-         let pa = PhysAddr(vpn * PAGE_SIZE);
-         page_table.map(VirtAddr(pa.0), pa, PTEFlags::R | PTEFlags::X).unwrap();
-    }
-    for vpn in srodata.page_number()..erodata.page_align_up().page_number() {
-         let pa = PhysAddr(vpn * PAGE_SIZE);
-         page_table.map(VirtAddr(pa.0), pa, PTEFlags::R).unwrap();
-    }
-    for vpn in sdata.page_number()..edata.page_align_up().page_number() {
-         let pa = PhysAddr(vpn * PAGE_SIZE);
-         page_table.map(VirtAddr(pa.0), pa, PTEFlags::R | PTEFlags::W).unwrap();
-    }
-    for vpn in sbss.page_number()..ebss.page_align_up().page_number() {
-         let pa = PhysAddr(vpn * PAGE_SIZE);
-         page_table.map(VirtAddr(pa.0), pa, PTEFlags::R | PTEFlags::W).unwrap();
-    }
-
-    // Identity map available memory (for DMA/Frame allocator access if using PA directly)
-    for vpn in avail_start.page_number()..avail_end.page_align_up().page_number() {
-         let pa = PhysAddr(vpn * PAGE_SIZE);
-         // Map as RW
-         if let Err(e) = page_table.map(VirtAddr(pa.0), pa, PTEFlags::R | PTEFlags::W) {
-             // Ignore if already mapped? Or panic?
-             // Since map_range mapped it to HIGH address, this maps to LOW address.
-             // It should conflict if map() doesn't support multiple VAs for same PA?
-             // Page Table is VA->PA. One VA maps to one PA.
-             // Multiple VAs can map to same PA.
-             // So this is fine.
-         }
-    }
+    // With identity mapping (phys_to_virt returns PA as VA), map_range already
+    // creates identity mappings, so we don't need to duplicate them.
     
     // Map devices (MMIO) - Identity map for now
     

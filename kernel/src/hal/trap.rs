@@ -125,7 +125,12 @@ pub extern "C" fn trap_entry(ctx: *mut TrapContext) {
         Trap::Interrupt(Interrupt::SupervisorTimer) => {
             // Timer interrupt: schedule next
             super::timer::handle_timer_interrupt();
-            crate::task::yield_now();
+            // Only yield if we have a current process that's still running (not zombie/blocked)
+            if let Some(proc) = crate::task::current() {
+                if proc.state() == crate::task::ProcessState::Running {
+                    crate::task::yield_now();
+                }
+            }
         }
         Trap::Interrupt(Interrupt::SupervisorExternal) => {
             // External interrupt (stub)

@@ -341,6 +341,41 @@ impl File for FAT32File {
     
     fn readable(&self) -> bool { self.flags.readable() }
     fn writable(&self) -> bool { self.flags.writable() }
+    
+    fn seek(&self, offset: i64, whence: i32) -> Result<usize, SysError> {
+        const SEEK_SET: i32 = 0;
+        const SEEK_CUR: i32 = 1;
+        const SEEK_END: i32 = 2;
+        
+        let mut off = self.offset.lock();
+        
+        let new_offset = match whence {
+            SEEK_SET => {
+                if offset < 0 {
+                    return Err(SysError::EINVAL);
+                }
+                offset as u64
+            }
+            SEEK_CUR => {
+                (*off as i64 + offset) as u64
+            }
+            SEEK_END => {
+                // Need file size
+                let mut fs_guard = FS.lock();
+                let fs = fs_guard.as_mut().ok_or(SysError::EIO)?;
+                let root = fs.root_dir();
+                
+                let mut file = root.open_file(&self.path).map_err(|_| SysError::ENOENT)?;
+                let size = file.seek(SeekFrom::End(0)).map_err(|_| SysError::EIO)?;
+                
+                (size as i64 + offset) as u64
+            }
+            _ => return Err(SysError::EINVAL),
+        };
+        
+        *off = new_offset;
+        Ok(new_offset as usize)
+    }
 }
 
 /// Directory wrapper for FAT32
