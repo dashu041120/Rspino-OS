@@ -86,9 +86,10 @@ pub fn sys_nanosleep(req: usize, rem: usize) -> isize {
     let start = timer::get_time_us();
     let target = start + duration_us;
     
-    // Spin wait (simple implementation)
+    // Busy wait (simple implementation without blocking)
     while timer::get_time_us() < target {
-        crate::task::yield_now();
+        // Use wfi to reduce CPU usage while waiting
+        unsafe { riscv::asm::wfi(); }
     }
     
     // Set remaining time to 0

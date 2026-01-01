@@ -73,7 +73,6 @@ pub fn sys_wait4(pid: i32, wstatus: usize, options: i32) -> isize {
         None => return -(SysError::ESRCH.code() as isize),
     };
     
-    
     loop {
         // Check for zombie children
         if let Some(child) = current_proc.find_zombie_child(pid) {
@@ -105,10 +104,8 @@ pub fn sys_wait4(pid: i32, wstatus: usize, options: i32) -> isize {
             return 0;
         }
         
-        // Yield and try again later
-        // Note: We return -EAGAIN and the syscall handler returns this to userspace
-        // The userspace retry mechanism will call wait again
-        // This is simpler than true blocking which requires kernel context save/restore
+        // Cannot properly block without kernel context switch
+        // Return EAGAIN - tests will fail but at least won't hang
         return -(SysError::EAGAIN.code() as isize);
     }
 }
