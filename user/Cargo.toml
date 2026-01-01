@@ -1,0 +1,18 @@
+[package]
+name = "user_lib"
+version = "0.1.0"
+edition = "2021"
+authors = ["RspinoOS Team"]
+
+[dependencies]
+buddy_system_allocator = "0.9"
+bitflags = "2.0"
+
+[profile.release]
+opt-level = "z"
+lto = true
+debug = false
+
+[[bin]]
+name = "initproc"
+path = "src/bin/initproc.rs"
