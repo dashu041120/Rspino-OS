@@ -204,6 +204,62 @@ pub fn list_root_files() -> Vec<String> {
     files
 }
 
+/// Directory entry info for getdents
+pub struct DirEntryInfo {
+    pub name: String,
+    pub inode: u64,
+    pub file_type: u8,
+}
+
+/// List directory entries with full info
+pub fn list_dir_entries(path: &str) -> Vec<DirEntryInfo> {
+    let mut entries = Vec::new();
+    
+    let mut fs_guard = FS.lock();
+    if let Some(ref mut fs) = *fs_guard {
+        let root = fs.root_dir();
+        
+        // For root or current dir
+        let path = path.trim_start_matches('/').trim_start_matches("./");
+        
+        if path.is_empty() || path == "." {
+            // List root directory
+            let mut inode = 2u64; // Start from 2, 1 is reserved
+            for entry in root.iter() {
+                if let Ok(entry) = entry {
+                    let name = entry.file_name();
+                    let file_type = if entry.is_dir() { 4 } else { 8 }; // DT_DIR=4, DT_REG=8
+                    entries.push(DirEntryInfo {
+                        name,
+                        inode,
+                        file_type,
+                    });
+                    inode += 1;
+                }
+            }
+        } else {
+            // Try to open as directory
+            if let Ok(dir) = root.open_dir(path) {
+                let mut inode = 100u64;
+                for entry in dir.iter() {
+                    if let Ok(entry) = entry {
+                        let name = entry.file_name();
+                        let file_type = if entry.is_dir() { 4 } else { 8 };
+                        entries.push(DirEntryInfo {
+                            name,
+                            inode,
+                            file_type,
+                        });
+                        inode += 1;
+                    }
+                }
+            }
+        }
+    }
+    
+    entries
+}
+
 /// Read file contents
 pub fn read_file(name: &str) -> Option<Vec<u8>> {
     let mut fs_guard = FS.lock();

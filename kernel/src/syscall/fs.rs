@@ -9,6 +9,7 @@ use super::{SysError, SysResult};
 use alloc::sync::Arc;
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::format;
 use spin::Mutex;
 
 // Shared file descriptor table removed. Use current().fd_table.
@@ -19,8 +20,12 @@ pub fn sys_getcwd(buf: usize, size: usize) -> isize {
         return -(SysError::EINVAL.code() as isize);
     }
     
-    // Current working directory (simplified: always "/")
-    let cwd = "/";
+    // Get current working directory from process
+    let cwd = if let Some(proc) = current() {
+        proc.cwd()
+    } else {
+        String::from("/")
+    };
     let cwd_bytes = cwd.as_bytes();
     
     if size < cwd_bytes.len() + 1 {
@@ -43,14 +48,49 @@ pub fn sys_chdir(path: usize) -> isize {
         return -(SysError::EFAULT.code() as isize);
     }
     
-    // Read path string (simplified)
+    // Read path string
     let path_str = unsafe { read_cstring(path) };
     if path_str.is_empty() {
         return -(SysError::ENOENT.code() as isize);
     }
     
-    // For now, accept any path (no actual directory checking)
-    log::debug!("sys_chdir: {}", path_str);
+    // Update process's current working directory
+    if let Some(proc) = current() {
+        let old_cwd = proc.cwd();
+        let new_cwd;
+        
+        // Normalize path
+        if path_str.starts_with('/') {
+            new_cwd = path_str;
+        } else if path_str == ".." {
+            // Go up one level
+            if old_cwd != "/" {
+                if let Some(pos) = old_cwd.rfind('/') {
+                    if pos == 0 {
+                        new_cwd = String::from("/");
+                    } else {
+                        new_cwd = String::from(&old_cwd[..pos]);
+                    }
+                } else {
+                    new_cwd = String::from("/");
+                }
+            } else {
+                new_cwd = String::from("/");
+            }
+        } else if path_str == "." {
+            // Stay in current directory
+            new_cwd = old_cwd;
+        } else {
+            // Relative path
+            if old_cwd == "/" {
+                new_cwd = format!("/{}", path_str);
+            } else {
+                new_cwd = format!("{}/{}", old_cwd, path_str);
+            }
+        }
+        
+        proc.set_cwd(new_cwd);
+    }
     
     0
 }
@@ -226,20 +266,68 @@ pub fn sys_pipe2(pipefd: usize, _flags: u32) -> isize {
 
 /// sys_getdents64 - get directory entries
 pub fn sys_getdents64(fd: usize, dirp: usize, count: usize) -> isize {
-    if dirp == 0 {
+    if dirp == 0 || count == 0 {
         return -(SysError::EFAULT.code() as isize);
     }
     
     let proc = current().unwrap();
     let table = proc.fd_table.lock();
-    let file_desc = match table.get(fd) {
+    let _file_desc = match table.get(fd) {
         Some(fd) => fd,
         None => return -(SysError::EBADF.code() as isize),
     };
     
-    // TODO: Implement directory reading
-    // For now, return 0 (end of directory)
-    0
+    // Get directory entries from root (simplified - always list root)
+    let entries = crate::fs::fat32::list_dir_entries("/");
+    
+    // Linux dirent64 structure:
+    // struct linux_dirent64 {
+    //     u64 d_ino;        // Inode number
+    //     u64 d_off;        // Offset to next entry
+    //     u16 d_reclen;     // Length of this entry
+    //     u8  d_type;       // File type
+    //     char d_name[];    // Filename (null-terminated)
+    // };
+    
+    let mut offset = 0usize;
+    let mut entry_offset = 0u64;
+    
+    for entry in &entries {
+        let name_bytes = entry.name.as_bytes();
+        // reclen = 8 (d_ino) + 8 (d_off) + 2 (d_reclen) + 1 (d_type) + name_len + 1 (null)
+        // Align to 8 bytes
+        let reclen = ((19 + name_bytes.len() + 8) / 8) * 8;
+        
+        if offset + reclen > count {
+            break;
+        }
+        
+        entry_offset += reclen as u64;
+        
+        unsafe {
+            let ptr = (dirp + offset) as *mut u8;
+            // d_ino (8 bytes)
+            *(ptr as *mut u64) = entry.inode;
+            // d_off (8 bytes)
+            *((ptr as usize + 8) as *mut u64) = entry_offset;
+            // d_reclen (2 bytes)
+            *((ptr as usize + 16) as *mut u16) = reclen as u16;
+            // d_type (1 byte)
+            *((ptr as usize + 18) as *mut u8) = entry.file_type;
+            // d_name
+            core::ptr::copy_nonoverlapping(
+                name_bytes.as_ptr(),
+                (ptr as usize + 19) as *mut u8,
+                name_bytes.len(),
+            );
+            // Null terminate
+            *((ptr as usize + 19 + name_bytes.len()) as *mut u8) = 0;
+        }
+        
+        offset += reclen;
+    }
+    
+    offset as isize
 }
 
 /// sys_mkdirat - create directory
