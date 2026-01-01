@@ -155,9 +155,18 @@ impl FdTable {
     
     /// Clone the fd table (for fork)
     pub fn clone_for_fork(&self) -> Self {
-        Self {
-            fds: self.fds.clone(),
+        // Clone each fd and call on_clone to update reference counts
+        let mut new_fds = Vec::with_capacity(self.fds.len());
+        for fd_opt in &self.fds {
+            if let Some(fd) = fd_opt {
+                // Notify the file that it's being cloned
+                fd.file.on_clone();
+                new_fds.push(Some(fd.clone()));
+            } else {
+                new_fds.push(None);
+            }
         }
+        Self { fds: new_fds }
     }
 }
 

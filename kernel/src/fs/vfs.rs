@@ -180,4 +180,8 @@ pub trait File: Send + Sync {
     
     /// Get file type
     fn file_type(&self) -> FileType { FileType::Regular }
+    
+    /// Called when fd is duplicated (fork/dup)
+    /// Default: no-op, but pipes use this to track reference counts
+    fn on_clone(&self) {}
 }

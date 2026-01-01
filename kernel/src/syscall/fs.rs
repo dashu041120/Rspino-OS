@@ -428,19 +428,21 @@ use crate::fs::vfs::FileType;
 /// Pipe buffer size
 const PIPE_BUF_SIZE: usize = 4096;
 
-/// Pipe ring buffer
+/// Pipe ring buffer - shared between read and write ends
 struct PipeBuffer {
     buffer: VecDeque<u8>,
-    closed_write: bool,
-    closed_read: bool,
+    /// Number of write ends still open (tracked separately from Arc)
+    write_count: usize,
+    /// Number of read ends still open
+    read_count: usize,
 }
 
 impl PipeBuffer {
     fn new() -> Self {
         Self {
             buffer: VecDeque::with_capacity(PIPE_BUF_SIZE),
-            closed_write: false,
-            closed_read: false,
+            write_count: 1,  // Initially one writer
+            read_count: 1,   // Initially one reader
         }
     }
 }
@@ -457,27 +459,42 @@ struct PipeReader {
 
 impl File for PipeReader {
     fn read(&self, buf: &mut [u8]) -> Result<usize, SysError> {
-        let mut inner = self.state.inner.lock();
-        
-        if inner.buffer.is_empty() {
-            if inner.closed_write {
-                return Ok(0);  // EOF
+        // Blocking read: wait until data available or all write ends closed
+        let mut loop_count = 0;
+        loop {
+            loop_count += 1;
+            {
+                let mut inner = self.state.inner.lock();
+                
+                if !inner.buffer.is_empty() {
+                    // Data available, read it
+                    let mut count = 0;
+                    for byte in buf.iter_mut() {
+                        if let Some(b) = inner.buffer.pop_front() {
+                            *byte = b;
+                            count += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    return Ok(count);
+                }
+                
+                if inner.write_count == 0 {
+                    return Ok(0);  // EOF - all write ends closed
+                }
+                
+                // Prevent infinite loop
+                if loop_count > 1000 {
+                    return Ok(0);
+                }
+                
+                // Buffer empty but writers exist - need to wait
             }
-            // Would block (simplified: return 0)
-            return Ok(0);
+            
+            // Yield to let writer run
+            crate::task::yield_now();
         }
-        
-        let mut count = 0;
-        for byte in buf.iter_mut() {
-            if let Some(b) = inner.buffer.pop_front() {
-                *byte = b;
-                count += 1;
-            } else {
-                break;
-            }
-        }
-        
-        Ok(count)
     }
     
     fn write(&self, _buf: &[u8]) -> Result<usize, SysError> {
@@ -491,6 +508,19 @@ impl File for PipeReader {
     fn readable(&self) -> bool { true }
     fn writable(&self) -> bool { false }
     fn file_type(&self) -> FileType { FileType::Fifo }
+    
+    fn on_clone(&self) {
+        // Increment read count when cloning (fork/dup)
+        let mut inner = self.state.inner.lock();
+        inner.read_count += 1;
+    }
+}
+
+impl Drop for PipeReader {
+    fn drop(&mut self) {
+        let mut inner = self.state.inner.lock();
+        inner.read_count = inner.read_count.saturating_sub(1);
+    }
 }
 
 /// Write end of pipe
@@ -506,8 +536,8 @@ impl File for PipeWriter {
     fn write(&self, buf: &[u8]) -> Result<usize, SysError> {
         let mut inner = self.state.inner.lock();
         
-        if inner.closed_read {
-            return Err(SysError::EPIPE);
+        if inner.read_count == 0 {
+            return Err(SysError::EPIPE);  // Broken pipe - no readers
         }
         
         let space = PIPE_BUF_SIZE - inner.buffer.len();
@@ -527,6 +557,19 @@ impl File for PipeWriter {
     fn readable(&self) -> bool { false }
     fn writable(&self) -> bool { true }
     fn file_type(&self) -> FileType { FileType::Fifo }
+    
+    fn on_clone(&self) {
+        // Increment write count when cloning (fork/dup)
+        let mut inner = self.state.inner.lock();
+        inner.write_count += 1;
+    }
+}
+
+impl Drop for PipeWriter {
+    fn drop(&mut self) {
+        let mut inner = self.state.inner.lock();
+        inner.write_count = inner.write_count.saturating_sub(1);
+    }
 }
 
 /// Create a new pipe

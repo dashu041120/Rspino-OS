@@ -96,7 +96,7 @@ pub extern "C" fn rust_main(hart_id: usize, dtb_addr: usize) -> ! {
     
     for name in files {
         // Exclude non-test files or problematic tests
-        if name == "test_echo" || name == "clone" {
+        if name == "test_echo" {
             continue;
         }
         // Only include executable tests
