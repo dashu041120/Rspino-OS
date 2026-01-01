@@ -125,7 +125,7 @@ pub extern "C" fn trap_entry(ctx: *mut TrapContext) {
         Trap::Interrupt(Interrupt::SupervisorTimer) => {
             // Timer interrupt: schedule next
             super::timer::handle_timer_interrupt();
-            crate::task::scheduler::schedule();
+            crate::task::yield_now();
         }
         Trap::Interrupt(Interrupt::SupervisorExternal) => {
             // External interrupt (stub)
@@ -167,4 +167,40 @@ pub extern "C" fn trap_entry(ctx: *mut TrapContext) {
     // If we exited, schedule() was called, which calls __restore on NEW process.
     // If we are here, we are returning to SAME process.
     unsafe { __restore(ctx as usize) };
+}
+
+/// Trap return function for TaskContext.goto_trap_return()
+/// 
+/// When a new task is created and switched to via __switch, execution
+/// starts here. This function sets up and restores to user space.
+#[no_mangle]
+pub extern "C" fn trap_return() -> ! {
+    // Get current process and its trap context
+    let proc = crate::task::current().expect("trap_return: no current task");
+    let ctx = proc.context.lock();
+    let ctx_ptr = &*ctx as *const TrapContext as usize;
+    
+    // Get page table SATP
+    let satp = {
+        let memory = proc.memory.lock();
+        if let Some(ref pt) = memory.page_table {
+            pt.satp()
+        } else {
+            panic!("trap_return: no page table");
+        }
+    };
+    
+    // Drop locks before switching
+    drop(ctx);
+    drop(proc);
+    
+    // Switch to user page table and restore context
+    unsafe {
+        riscv::register::satp::write(satp);
+        riscv::asm::sfence_vma_all();
+        __restore(ctx_ptr);
+    }
+    
+    // Never returns
+    unreachable!()
 }

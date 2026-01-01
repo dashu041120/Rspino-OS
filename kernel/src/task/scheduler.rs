@@ -6,16 +6,48 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use alloc::sync::Arc;
 use spin::Mutex;
-use core::cell::RefCell;
+use lazy_static::*;
 
 use super::process::{Process, ProcessState};
 use super::Pid;
+use super::context::TaskContext;
+use super::switch::__switch;
 
 /// Global scheduler instance
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
-/// Current running process (per-hart, but we only support single hart for now)
-static CURRENT: Mutex<Option<Arc<Process>>> = Mutex::new(None);
+/// The Processor that manages the current running task and idle context
+pub struct Processor {
+    /// Current running process
+    current: Option<Arc<Process>>,
+    /// Context of the idle loop (scheduler loop)
+    idle_task_cx: TaskContext,
+}
+
+impl Processor {
+    pub fn new() -> Self {
+        Self {
+            current: None,
+            idle_task_cx: TaskContext::zero_init(),
+        }
+    }
+    
+    fn get_idle_task_cx_ptr(&mut self) -> *mut TaskContext {
+        &mut self.idle_task_cx as *mut _
+    }
+    
+    pub fn take_current(&mut self) -> Option<Arc<Process>> {
+        self.current.take()
+    }
+    
+    pub fn current(&self) -> Option<Arc<Process>> {
+        self.current.as_ref().map(|p| p.clone())
+    }
+}
+
+lazy_static! {
+    pub static ref PROCESSOR: Mutex<Processor> = Mutex::new(Processor::new());
+}
 
 /// Scheduler implementation
 pub struct Scheduler {
@@ -73,11 +105,6 @@ impl Scheduler {
         // Remove from blocked list
         self.blocked_list.retain(|p| p.pid() != proc.pid());
     }
-    
-    /// Get number of ready processes
-    pub fn ready_count(&self) -> usize {
-        self.ready_queue.len()
-    }
 }
 
 /// Add a process to the scheduler
@@ -95,147 +122,133 @@ pub fn add_process_priority(proc: Arc<Process>) {
 
 /// Get the current running process
 pub fn current() -> Option<Arc<Process>> {
-    CURRENT.lock().clone()
+    PROCESSOR.lock().current()
 }
 
-/// Set the current running process
-pub fn set_current(proc: Option<Arc<Process>>) {
-    *CURRENT.lock() = proc;
+/// Set the current running process (internal helper)
+fn set_current(proc: Option<Arc<Process>>) {
+    PROCESSOR.lock().current = proc;
 }
-
-/// Yield the current process and switch to next
-pub fn schedule() {
-    {
-        let mut scheduler = SCHEDULER.lock();
-        // Save current process back to ready queue
-        if let Some(current) = CURRENT.lock().take() {
-            scheduler.yield_current(current);
-        }
-    }
-    
-    loop {
-        let next = SCHEDULER.lock().pick_next();
-        
-        if let Some(next) = next {
-            let ctx_ptr = {
-                 let ctx = next.context.lock();
-                 &*ctx as *const _ as usize
-            };
-            
-            // Get process page table SATP
-            let proc_satp = {
-                let memory = next.memory.lock();
-                if let Some(ref pt) = memory.page_table {
-                    pt.satp()
-                } else {
-                    log::error!("Process {} has no page table! Skipping.", next.pid().0);
-                    continue;
-                }
-            };
-            
-            next.set_state(ProcessState::Running);
-            *CURRENT.lock() = Some(next);
-            
-            // Switch to process page table
-            unsafe {
-                riscv::register::satp::write(proc_satp);
-                riscv::asm::sfence_vma_all();
-                // Set sscratch to TrapContext so __alltraps can save state
-                riscv::register::sscratch::write(ctx_ptr);
-                crate::hal::trap::__restore(ctx_ptr);
-            }
-        } else {
-            break;
-        }
-    }
-    
-    // No more processes in ready queue
-    // Check if there are any running or blocked processes that might resume
-    // If we had no current process and queue is empty, we can shutdown
-    let had_current = CURRENT.lock().is_some();
-    
-    if !had_current {
-        // No current process and empty queue - all processes finished, shutdown
-        log::info!("All processes completed. Shutting down...");
-        crate::sbi::shutdown(false);
-    }
-    
-    // There might still be blocked processes waiting for something
-    // Wait for interrupt and try again
-    unsafe { riscv::asm::wfi(); }
-    schedule();
-}
-
 
 /// Run all tasks (entry point for scheduler)
+/// This is the idle loop that runs on the boot stack
 pub fn run_tasks() -> ! {
-    schedule();
-    // If we return from schedule, all processes are done
-    log::info!("Scheduler completed. Shutting down...");
-    crate::sbi::shutdown(false);
+    loop {
+        let mut processor = PROCESSOR.lock();
+        let mut scheduler = SCHEDULER.lock();
+        
+        if let Some(task) = scheduler.pick_next() {
+            let idle_task_cx_ptr = processor.get_idle_task_cx_ptr();
+            let mut task_inner = task.task_cx.lock();
+            let next_task_cx_ptr = &mut *task_inner as *mut TaskContext;
+            
+            task.set_state(ProcessState::Running);
+            processor.current = Some(task.clone());
+            
+            // Drop locks before switch
+            drop(task_inner);
+            drop(scheduler);
+            drop(processor);
+            
+            unsafe {
+                __switch(idle_task_cx_ptr, next_task_cx_ptr);
+            }
+            // We return here when the task yields back to idle
+        } else {
+            // No ready tasks
+            drop(scheduler);
+            drop(processor);
+            
+            // Check shutdown condition
+            // For now, simpler check: if we have no current task and scheduler is empty?
+            // Actually processor.current is None here.
+            
+            // Wait for interrupt
+            unsafe { riscv::asm::wfi(); }
+        }
+    }
+}
+
+/// Switch from current task to idle task (scheduler)
+/// This saves current context and restores idle context
+pub fn schedule(switched_task_cx_ptr: *mut TaskContext) {
+    let mut processor = PROCESSOR.lock();
+    let idle_task_cx_ptr = processor.get_idle_task_cx_ptr();
+    drop(processor);
+    unsafe {
+        __switch(switched_task_cx_ptr, idle_task_cx_ptr);
+    }
 }
 
 /// Yield CPU voluntarily
 pub fn yield_now() {
-    schedule();
-}
-
-/// Exit the current process with an exit code
-pub fn exit_current(exit_code: i32) -> ! {
-    let current = current().expect("No current process");
+    let task = current().expect("yield_now: no current task");
+    let mut task_inner = task.task_cx.lock();
+    let task_cx_ptr = &mut *task_inner as *mut TaskContext;
     
-    // Set exit code and state
-    current.set_exit_code(exit_code);
-    current.set_state(ProcessState::Zombie);
-
-    // Release memory (page table and frames) to prevent leaks while Zombie
-    // We only keep the skeleton (PID, ExitCode, hierarchy)
-    {
-        let mut memory = current.memory.lock();
-        memory.page_table = None;
-    }
+    // Add back to ready queue
+    task.set_state(ProcessState::Ready);
+    SCHEDULER.lock().add(task.clone());
     
-    // Reparent children to init (PID 1)
-    // TODO: Implement after init process is created
-    
-    // Wake up parent if waiting (with priority so it runs next)
-    if let Some(parent) = current.parent() {
-        if parent.state() == ProcessState::Blocked {
-            parent.set_state(ProcessState::Ready);
-            add_process_priority(parent);
-        }
-    }
-    
-    // Remove from current
+    // Release ownership in processor (but keep variable 'task' alive)
     set_current(None);
     
-    // Schedule next process
-    schedule();
-    
-    // Should never reach here
-    loop {
-        unsafe { riscv::asm::wfi(); }
-    }
+    drop(task_inner);
+    schedule(task_cx_ptr);
 }
 
 /// Block the current process
 pub fn block_current() {
-    if let Some(current) = current() {
-        current.set_state(ProcessState::Blocked);
-        // Keep in CURRENT but marked as blocked - schedule() won't yield it back
-        // This keeps the Arc alive so child can wake us up
-        schedule();
-    }
+    let task = current().expect("block_current: no current task");
+    let mut task_inner = task.task_cx.lock();
+    let task_cx_ptr = &mut *task_inner as *mut TaskContext;
+    
+    // Mark blocked and add to blocked list
+    task.set_state(ProcessState::Blocked);
+    SCHEDULER.lock().blocked_list.push(task.clone());
+    
+    // Release from processor
+    set_current(None);
+    
+    drop(task_inner);
+    schedule(task_cx_ptr);
 }
 
-/// Wake up a blocked process
-pub fn wake_up(proc: Arc<Process>) {
-    if proc.state() == ProcessState::Blocked {
-        add_process(proc);
+/// Exit the current process with an exit code
+pub fn exit_current(exit_code: i32) -> ! {
+    let task = current().expect("exit_current: no current task");
+    
+    // Set exit code and state
+    task.set_exit_code(exit_code);
+    task.set_state(ProcessState::Zombie);
+
+    // Release memory (page table and frames) to prevent leaks while Zombie
+    {
+        let mut memory = task.memory.lock();
+        memory.page_table = None;
     }
+    
+    // Wake up parent if waiting (with priority so it runs next)
+    if let Some(parent) = task.parent() {
+        // Need to check blocked_list directly? 
+        // Or simply unblock it via scheduler which checks blocked_list
+        add_process_priority(parent);
+    }
+    
+    let mut task_inner = task.task_cx.lock();
+    let task_cx_ptr = &mut *task_inner as *mut TaskContext;
+    
+    // Release from processor
+    set_current(None);
+    
+    drop(task_inner);
+    schedule(task_cx_ptr);
+    
+    // Should never reach here
+    panic!("Unreachable in exit_current");
 }
 
-/// Find a process by PID
+/// Find a process by PID (fix for new structure)
 pub fn find_process(pid: Pid) -> Option<Arc<Process>> {
     // Search in current
     if let Some(current) = current() {
@@ -244,10 +257,19 @@ pub fn find_process(pid: Pid) -> Option<Arc<Process>> {
         }
     }
     
-    // Search in ready queue
+    // Search in scheduler
     let scheduler = SCHEDULER.lock();
+    
+    // Ready queue
     for proc in &scheduler.ready_queue {
         if proc.pid() == pid {
+            return Some(proc.clone());
+        }
+    }
+    
+    // Blocked list
+    for proc in &scheduler.blocked_list {
+         if proc.pid() == pid {
             return Some(proc.clone());
         }
     }

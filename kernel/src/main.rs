@@ -95,10 +95,7 @@ pub extern "C" fn rust_main(hart_id: usize, dtb_addr: usize) -> ! {
         // Exclude tests that cause issues:
         // - test_echo: used by execve test, not standalone
         // - mmap/munmap: not implemented, causes timeout
-        // - sleep/yield/clone/exit/wait/waitpid: require blocking which needs kernel context switch
-        if name == "test_echo" || name == "mmap" || name == "munmap" 
-            || name == "sleep" || name == "yield" || name == "clone"
-            || name == "exit" || name == "wait" || name == "waitpid" {
+        if name == "test_echo" || name == "mmap" || name == "munmap" {
             continue;
         }
         

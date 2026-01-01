@@ -106,7 +106,12 @@ pub fn sys_wait4(pid: i32, wstatus: usize, options: i32) -> isize {
         
         // Cannot properly block without kernel context switch
         // Return EAGAIN - tests will fail but at least won't hang
-        return -(SysError::EAGAIN.code() as isize);
+        // return -(SysError::EAGAIN.code() as isize);
+        
+        // Block until a child passes away
+        crate::task::block_current();
+        
+        // When we wake up, loop again to check for zombie children
     }
 }
 

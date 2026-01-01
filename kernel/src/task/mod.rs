@@ -5,10 +5,14 @@
 pub mod process;
 pub mod pid;
 pub mod scheduler;
+pub mod context;
+mod switch;
 
 pub use process::{Process, ProcessState, Pid};
 pub use pid::alloc_pid;
 pub use scheduler::{add_process, add_process_priority, current, schedule, yield_now, exit_current, block_current};
+pub use context::TaskContext;
+pub use switch::__switch;
 
 use alloc::sync::Arc;
 

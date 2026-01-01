@@ -12,6 +12,7 @@ use spin::{Mutex, RwLock};
 use crate::mm::{RootPageTable, PhysAddr, VirtAddr};
 use crate::hal::trap::TrapContext;
 use crate::fs::FdTable;
+use super::TaskContext;
 
 /// Process ID type
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -80,7 +81,9 @@ pub struct Process {
     /// Current working directory
     cwd: Mutex<String>,
     /// Kernel stack
-    kstack: KernelStack,
+    pub kstack: KernelStack,
+    /// Kernel context (for __switch)
+    pub task_cx: Mutex<TaskContext>,
     /// User context (trap context)
     pub context: Mutex<TrapContext>,
     /// Memory management (page table, etc.)
@@ -116,6 +119,8 @@ impl ProcessMemory {
 impl Process {
     /// Create a new process with given PID
     pub fn new(pid: Pid) -> Arc<Self> {
+        let kstack = KernelStack::new();
+        let kstack_top = kstack.top();
         Arc::new(Self {
             pid,
             parent: RwLock::new(None),
@@ -123,7 +128,8 @@ impl Process {
             state: AtomicU32::new(ProcessState::Ready as u32),
             exit_code: AtomicI32::new(0),
             cwd: Mutex::new(String::from("/")),
-            kstack: KernelStack::new(),
+            kstack,
+            task_cx: Mutex::new(TaskContext::goto_trap_return(kstack_top)),
             context: Mutex::new(TrapContext::default()),
             memory: Mutex::new(ProcessMemory::new()),
             fd_table: Mutex::new({
