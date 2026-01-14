@@ -104,6 +104,7 @@ pub fn sys_wait4(pid: i32, wstatus: usize, options: i32) -> isize {
             return 0;
         }
         
+
         // Cannot properly block without kernel context switch
         // Return EAGAIN - tests will fail but at least won't hang
         // return -(SysError::EAGAIN.code() as isize);

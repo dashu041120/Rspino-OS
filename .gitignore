@@ -28,3 +28,7 @@ docs/_build/
 # cargo_config/
 # sdcard.img
 sdcard.img
+docs/
+.jj/
+.serena/
+specs/

@@ -71,7 +71,7 @@ pub struct Process {
     /// Process ID
     pid: Pid,
     /// Parent process (weak reference to avoid cycles)
-    parent: RwLock<Option<Weak<Process>>>,
+    parent: RwLock<Option<Weak<Process>>>, //multi readers at the same time
     /// Child processes
     children: Mutex<Vec<Arc<Process>>>,
     /// Process state

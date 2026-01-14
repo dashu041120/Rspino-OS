@@ -286,7 +286,8 @@ pub fn exit_current(exit_code: i32) -> ! {
     unsafe { riscv::register::sstatus::clear_sie(); }
     
     let task = current().expect("exit_current: no current task");
-    
+    // // Print exit message (required by oscomp evaluator)
+    // log::info!("Process exiting with code {}", exit_code);
     // Set exit code and state
     task.set_exit_code(exit_code);
     task.set_state(ProcessState::Zombie);
