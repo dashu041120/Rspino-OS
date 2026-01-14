@@ -67,4 +67,11 @@ See the `specs/` directory for detailed design documents:
 
 ## License
 
-MIT License
+This project is multi-licensed at your option under one of the following licenses:
+
+- Apache License 2.0
+- Mulan Permissive Software License v2 (Mulan PSL v2)
+- Mulan Public License v2 (Mulan PubL v2)
+- Mulan Public License v1 (Mulan PubL v1)
+
+See `LICENSE` and the `LICENSES/` directory for the full license texts.
