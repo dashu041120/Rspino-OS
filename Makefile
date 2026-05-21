@@ -13,6 +13,7 @@ QEMU_MACHINE := virt
 QEMU_MEMORY := 128M
 QEMU_CPUS := 2
 SDCARD := sdcard.img
+SDCARD_ARCHIVE := sdcard.img.xz
 
 # Build mode
 MODE := release
@@ -61,9 +62,16 @@ clean:
 	cd kernel && cargo clean
 	rm -f $(KERNEL_QEMU)
 	rm -f sbi-qemu
+	rm -f $(SDCARD)
+
+# Prepare the SD card image from the compressed archive when needed.
+$(SDCARD): $(SDCARD_ARCHIVE)
+	@echo "Extracting SD card image..."
+	xz -dc $(SDCARD_ARCHIVE) > $(SDCARD)
+	@echo "SD card image ready: $(SDCARD)"
 
 # Run in QEMU (oscomp style)
-run: all
+run: all $(SDCARD)
 	@echo "Starting QEMU (oscomp mode)..."
 	$(QEMU) $(QEMU_FLAGS)
 
@@ -73,7 +81,7 @@ run-local: all
 	$(QEMU) -machine virt -m 128M -smp 1 -nographic -bios default -kernel $(KERNEL_QEMU)
 
 # Run with GDB server
-debug: all
+debug: all $(SDCARD)
 	@echo "Starting QEMU with GDB server on port 1234..."
 	$(QEMU) $(QEMU_FLAGS) -s -S
 
